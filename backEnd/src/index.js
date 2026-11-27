@@ -1,5 +1,6 @@
 // server/src/index.js
 // 服务端入口：注册中间件、路由、启动服务
+import 'dotenv/config' // 必须最先加载，供 config 读取 .env
 import express from 'express'
 import helmet from 'helmet'
 import compression from 'compression'
@@ -9,6 +10,7 @@ import { config } from './config/index.js'
 import { requestLogger, errorMiddleware } from './middleware/index.js'
 import { logger } from './utils/logger.js'
 import { healthRouter } from './routes/health.js'
+import { chatRouter } from './routes/chat.js'
 
 const app = express()
 
@@ -24,7 +26,7 @@ app.use(requestLogger)
 
 // ── 路由注册 ───────────────────────────────────────────────────
 app.use('/health',        healthRouter)
-
+app.use('/chat',  chatRouter )
 
 // 404（Express 5：不写路径即为全匹配兜底，裸 '*' 会触发 path-to-regexp 报错）
 app.use((req, res) => {
