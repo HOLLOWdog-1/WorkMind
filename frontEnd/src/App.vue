@@ -166,7 +166,11 @@ const menuItems = router
 <style scoped>
 .app-layout {
   display: flex;
-  min-height: 100vh;
+  /* #app 是 flex 容器，这里必须撑满，否则整个布局会按内容宽度收缩 */
+  flex: 1;
+  min-width: 0;
+  height: 100vh;
+  overflow: hidden;
 }
 
 .sidebar {
@@ -178,6 +182,7 @@ const menuItems = router
   padding: 1.25rem 0.75rem;
   border-right: 1px solid var(--color-border);
   background-color: var(--color-bg);
+  overflow-y: auto;
 }
 
 .brand {
@@ -227,6 +232,7 @@ const menuItems = router
 .main-area {
   flex: 1;
   min-width: 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
 }
