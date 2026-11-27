@@ -61,4 +61,35 @@ function requestLogger(req, res, next) {
   next();
 }
 
-module.exports = { requestLogger, createTraceId };
+/**
+ * 全局错误处理中间件：统一返回 JSON 错误结构。
+ * 注意：必须保留 4 个参数，Express 才会将其识别为错误处理器。
+ * @param {Error & { status?: number, statusCode?: number }} err
+ * @param {import('express').Request} req
+ * @param {import('express').Response} res
+ * @param {Function} next
+ */
+function errorMiddleware(err, req, res, next) {
+  // 响应已开始发送时交回 Express 默认处理，避免二次写入
+  if (res.headersSent) {
+    return next(err);
+  }
+
+  const status = Number(err.status || err.statusCode) || 500;
+
+  console.error(JSON.stringify({
+    traceId: req.traceId,
+    message: err.message,
+    stack: err.stack,
+    timestamp: new Date().toISOString(),
+  }));
+
+  res.status(status).json({
+    error: {
+      message: status >= 500 ? '服务器内部错误' : err.message,
+      traceId: req.traceId,
+    },
+  });
+}
+
+module.exports = { requestLogger, createTraceId, errorMiddleware };

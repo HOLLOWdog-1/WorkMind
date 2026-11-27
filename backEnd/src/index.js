@@ -6,7 +6,7 @@ import compression from 'compression'
 import cors from 'cors'
 import { config } from './config/index.js'
 
-import { requestLogger } from './middleware/index.js'
+import { requestLogger, errorMiddleware } from './middleware/index.js'
 import { logger } from './utils/logger.js'
 import { healthRouter } from './routes/health.js'
 
@@ -26,8 +26,8 @@ app.use(requestLogger)
 app.use('/health',        healthRouter)
 
 
-// 404
-app.use('*', (req, res) => {
+// 404（Express 5：不写路径即为全匹配兜底，裸 '*' 会触发 path-to-regexp 报错）
+app.use((req, res) => {
   res.status(404).json({ error: { message: '接口不存在' } })
 })
 
