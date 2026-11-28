@@ -12,6 +12,7 @@ import {
 } from '../services/profile.js'
 import { listPrompts, getPrompt, createPrompt, deletePrompt } from '../services/prompt.js'
 import { generateTwoAndJudge } from '../services/judge.js'
+import { buildRagContext } from '../services/rag.js'
 import { logger } from '../utils/logger.js'
 import { createHttpError } from '../middleware/index.js'
 
@@ -38,6 +39,26 @@ function resolveBasePrompt(promptId, role = 'default') {
 /** 兼容 query 字符串和 JSON boolean */
 function readBool(value) {
   return value === true || value === 'true' || value === '1'
+}
+
+/**
+ * 知识库检索片段：只取 Top 3，检索失败时降级为普通回答，绝不打断对话
+ * @param {string} message
+ * @param {boolean} useRag
+ * @returns {Promise<string>}
+ */
+async function resolveRagBlock(message, useRag) {
+  if (!useRag) return ''
+
+  try {
+    const context = await buildRagContext(message, { topK: 3 })
+    if (!context) return ''
+
+    return `\n\n以下是知识库中与该问题相关的资料，请优先依据资料回答；资料不足时明确说明：\n${context}`
+  } catch (error) {
+    logger.warn('rag context failed, fallback without knowledge', { error: error?.message })
+    return ''
+  }
 }
 
 // ── 配置常量 ───────────────────────────────────────────────────
@@ -109,6 +130,7 @@ chatRouter.post('/easyChat', async (req, res) => {
   const userId = body.userId ?? req.query.userId ?? 'anonymous'
   const promptId = body.promptId ?? req.query.promptId
   const judgeEnabled = readBool(body.judge ?? req.query.judge)
+  const useRag = readBool(body.useRag ?? req.query.useRag)
 
   if (typeof message !== 'string' || message.trim() === '') {
     throw createHttpError(400, 'MISSING_MESSAGE', '缺少 message 参数')
@@ -123,9 +145,10 @@ chatRouter.post('/easyChat', async (req, res) => {
 
   // prompt 由 promptId 决定，未选择时回退到通用角色；画像注入只读内存
   const basePrompt = resolveBasePrompt(promptId)
+  const ragBlock = clearRequested ? '' : await resolveRagBlock(message, useRag)
   const systemPrompt = clearRequested
     ? `${basePrompt}\n系统提示：用户本轮明确要求清除其长期画像，系统已执行清除。请先用一句话确认已清除，再继续回答用户的其他需求。`
-    : `${basePrompt}${getProfilePrompt(userId)}${CAPABILITY_HINT}`
+    : `${basePrompt}${getProfilePrompt(userId)}${CAPABILITY_HINT}${ragBlock}`
 
   // 高质量模式：生成两个候选答案并评审，返回更优的那个
   if (judgeEnabled) {
@@ -208,6 +231,7 @@ chatRouter.post('/stream', async (req, res) => {
   const userId = body.userId ?? req.query.userId ?? 'anonymous'
   const promptId = body.promptId ?? req.query.promptId
   const judgeEnabled = readBool(body.judge ?? req.query.judge)
+  const useRag = readBool(body.useRag ?? req.query.useRag)
 
   console.log('stream request', { body: req.body, query: req.query })
 
@@ -263,11 +287,12 @@ chatRouter.post('/stream', async (req, res) => {
         logger.info('profile cleared by user intent', { userId, sessionId })
       }
 
-      // 2. 组装 system prompt：promptId 优先，其次角色预设；再拼画像（同步读内存）
+      // 2. 组装 system prompt：promptId 优先，其次角色预设；再拼画像与知识库资料
       const basePrompt = resolveBasePrompt(promptId, role)
+      const ragBlock = clearRequested ? '' : await resolveRagBlock(message, useRag)
       const systemPrompt = clearRequested
         ? `${basePrompt}\n系统提示：用户本轮明确要求清除其长期画像，系统已执行清除。请先用一句话确认已清除，再继续回答用户的其他需求。`
-        : `${basePrompt}${getProfilePrompt(userId)}${CAPABILITY_HINT}`
+        : `${basePrompt}${getProfilePrompt(userId)}${CAPABILITY_HINT}${ragBlock}`
 
       // 3. 取当前会话历史，并按 token 预算裁剪
       const history = getHistory(sessionId)

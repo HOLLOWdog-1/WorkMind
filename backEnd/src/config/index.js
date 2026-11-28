@@ -7,6 +7,8 @@ export const config = {
   },
   ai: {
     deepseekKey: process.env.OPENAI_API_KEY,
-    primaryModel: process.env.PRIMARY_MODEL
+    primaryModel: process.env.PRIMARY_MODEL,
+    ollamaBaseUrl: process.env.OLLAMA_BASE_URL || 'http://localhost:11434',
+  ollamaEmbedModel: process.env.OLLAMA_EMBED_MODEL || 'bge-m3',
   }
 }

@@ -1,5 +1,6 @@
 import { ChatOpenAI } from '@langchain/openai'
 import { config } from '../config/index.js'
+import { OllamaEmbeddings } from '@langchain/ollama'
 
 export function createChatModel({ temperature = 0.7, streaming = false, callbacks = [] } = {}) {
     return new ChatOpenAI({
@@ -20,3 +21,12 @@ export const chatModel = createChatModel({ temperature: 0.7, streaming: false })
 
 /** 流式实例：/chat/stream 使用，单独实例避免两种调用方式互相污染 */
 export const streamingModel = createChatModel({ temperature: 0.7, streaming: true })
+
+export const createEmbeddings = () => {
+    return new OllamaEmbeddings({
+        model: config.ai.ollamaEmbedModel,
+        baseUrl: config.ai.ollamaBaseUrl
+    })
+}
+
+export const embeddings = createEmbeddings()

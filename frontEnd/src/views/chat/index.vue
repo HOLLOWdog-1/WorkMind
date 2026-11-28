@@ -40,6 +40,7 @@ const SESSION_KEY = 'workmind_chat_session_id'
 const USER_KEY = 'workmind_user_id'
 const PROMPT_KEY = 'workmind_chat_prompt_id'
 const JUDGE_KEY = 'workmind_chat_judge'
+const RAG_KEY = 'workmind_chat_rag'
 
 const messages = ref<ChatMessage[]>([])
 const input = ref('')
@@ -55,6 +56,8 @@ const selectedPromptId = ref(localStorage.getItem(PROMPT_KEY) || '')
 const promptMenuOpen = ref(false)
 const promptManagerOpen = ref(false)
 const judgeEnabled = ref(localStorage.getItem(JUDGE_KEY) === '1')
+// 知识库检索默认关闭，避免每条消息都增加向量化和 token 成本
+const ragEnabled = ref(localStorage.getItem(RAG_KEY) === '1')
 
 let nextId = 0
 // 当前流式请求的控制器，用于「停止生成」
@@ -127,6 +130,12 @@ function toggleJudge() {
   if (isSending.value) return
   judgeEnabled.value = !judgeEnabled.value
   localStorage.setItem(JUDGE_KEY, judgeEnabled.value ? '1' : '0')
+}
+
+function toggleRag() {
+  if (isSending.value) return
+  ragEnabled.value = !ragEnabled.value
+  localStorage.setItem(RAG_KEY, ragEnabled.value ? '1' : '0')
 }
 
 function formatJudge(judge: JudgeResult): string {
@@ -202,6 +211,7 @@ async function sendSimple(text: string, reply: ChatMessage) {
       userId,
       promptId: selectedPromptId.value || undefined,
       judge: judgeEnabled.value,
+      useRag: ragEnabled.value,
     })
     const data = response.data as { content?: unknown; judge?: JudgeResult } | undefined
     reply.content = normalizeContent(data?.content) || '（没有收到回复内容）'
@@ -233,6 +243,7 @@ async function sendStream(text: string, reply: ChatMessage) {
       userId,
       promptId: selectedPromptId.value || undefined,
       judge: judgeEnabled.value,
+      useRag: ragEnabled.value,
       signal: controller.signal,
       onStatus(data: unknown) {
         const payload = data as { message?: string } | undefined
@@ -409,6 +420,22 @@ onBeforeUnmount(() => {
         </button>
 
         <button
+          class="mode-toggle judge-toggle rag-toggle"
+          :class="{ active: ragEnabled }"
+          type="button"
+          :disabled="isSending"
+          :title="
+            ragEnabled
+              ? '已开启：每条消息先检索知识库，再把相关资料交给模型'
+              : '开启后从知识库检索相关内容辅助回答'
+          "
+          @click="toggleRag"
+        >
+          <span class="judge-dot" aria-hidden="true"></span>
+          知识库
+        </button>
+
+        <button
           class="mode-toggle"
           type="button"
           :disabled="isSending"
@@ -478,6 +505,7 @@ onBeforeUnmount(() => {
       <p class="composer-hint">
         {{ currentPromptName }} · {{ mode === 'stream' ? '流式对话' : '简单对话' }}
         <template v-if="judgeEnabled"> · 高质量模式</template>
+        <template v-if="ragEnabled"> · 知识库检索</template>
         · Enter 发送 · Shift + Enter 换行
       </p>
     </footer>

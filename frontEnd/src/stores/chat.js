@@ -80,6 +80,7 @@ function parseSseBlock(block) {
  * @param {string}   [options.userId]    用户 ID，用于画像
  * @param {string}   [options.promptId]  选中的 prompt ID，不传则用通用角色
  * @param {boolean}  [options.judge]     高质量模式：双答案生成 + 评审
+ * @param {boolean}  [options.useRag]    是否检索知识库并注入上下文
  * @param {AbortSignal} [options.signal] 传 AbortController.signal 可中途停止
  * @param {(token: string) => void} [options.onToken] 每收到一个片段回调
  * @param {(data: Object) => void}  [options.onStatus] 阶段状态（如评审中）
@@ -94,6 +95,7 @@ export async function streamChat({
   userId = 'anonymous',
   promptId,
   judge = false,
+  useRag = false,
   signal,
   onToken,
   onStatus,
@@ -106,7 +108,7 @@ export async function streamChat({
       'Content-Type': 'application/json',
       Accept: 'text/event-stream',
     },
-    body: JSON.stringify({ message, sessionId, role, userId, promptId, judge }),
+    body: JSON.stringify({ message, sessionId, role, userId, promptId, judge, useRag }),
     signal,
   })
 
