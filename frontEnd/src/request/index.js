@@ -1,7 +1,10 @@
 import axios from 'axios'
 
+// 后端地址：优先读环境变量，方便部署时切换
+export const BASE_URL = import.meta.env?.VITE_API_BASE_URL || 'http://localhost:3000'
+
 const http = axios.create({
-  baseURL: 'http://localhost:3000',
+  baseURL: BASE_URL,
   timeout: 10000,
 })
 
