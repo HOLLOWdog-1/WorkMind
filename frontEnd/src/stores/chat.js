@@ -2,7 +2,7 @@ import request, { BASE_URL } from '@/request'
 
 /**
  * 简单对话（一次性返回）
- * @param {Object} body 请求参数，例如 { message: "你好" }
+ * @param {Object} body 请求参数，例如 { message: "你好", promptId: 'builtin-fast-answer', judge: true }
  * @param {Object} [config] 额外的请求配置
  */
 export function easyChat(body, config = {}) {
@@ -13,6 +13,27 @@ export function easyChat(body, config = {}) {
     // 全局超时为 10s，AI 生成可能更慢，这里单独放宽到 60s
     timeout: 60000,
     ...config,
+  })
+}
+
+// ── Prompt 管理 ────────────────────────────────────────────────
+
+/** 获取全部 prompt（内置 + 自定义） */
+export function listPrompts() {
+  return request({ url: '/chat/prompts', method: 'get', timeout: 10000 })
+}
+
+/** 新建自定义 prompt */
+export function createPrompt(body) {
+  return request({ url: '/chat/prompts', method: 'post', body, timeout: 10000 })
+}
+
+/** 删除自定义 prompt（内置的会被后端拒绝） */
+export function deletePrompt(id) {
+  return request({
+    url: `/chat/prompts/${encodeURIComponent(id)}`,
+    method: 'delete',
+    timeout: 10000,
   })
 }
 
@@ -56,10 +77,13 @@ function parseSseBlock(block) {
  * @param {string}   options.message     用户消息
  * @param {string}   [options.sessionId] 会话 ID，用于后端拼接历史
  * @param {string}   [options.role]      角色预设：default | tech | hr | legal
- * @param {string}   [options.userId]    用户 ID，预留画像使用
+ * @param {string}   [options.userId]    用户 ID，用于画像
+ * @param {string}   [options.promptId]  选中的 prompt ID，不传则用通用角色
+ * @param {boolean}  [options.judge]     高质量模式：双答案生成 + 评审
  * @param {AbortSignal} [options.signal] 传 AbortController.signal 可中途停止
  * @param {(token: string) => void} [options.onToken] 每收到一个片段回调
- * @param {(data: Object) => void}  [options.onDone]  生成完成回调，含 usage
+ * @param {(data: Object) => void}  [options.onStatus] 阶段状态（如评审中）
+ * @param {(data: Object) => void}  [options.onDone]  生成完成回调，含 usage / judge
  * @param {(data: Object) => void}  [options.onError] 服务端推送的错误事件
  * @returns {Promise<{ finished: boolean }>}
  */
@@ -68,8 +92,11 @@ export async function streamChat({
   sessionId = 'default',
   role = 'default',
   userId = 'anonymous',
+  promptId,
+  judge = false,
   signal,
   onToken,
+  onStatus,
   onDone,
   onError,
 } = {}) {
@@ -79,7 +106,7 @@ export async function streamChat({
       'Content-Type': 'application/json',
       Accept: 'text/event-stream',
     },
-    body: JSON.stringify({ message, sessionId, role, userId }),
+    body: JSON.stringify({ message, sessionId, role, userId, promptId, judge }),
     signal,
   })
 
@@ -121,6 +148,8 @@ export async function streamChat({
 
         if (parsed.event === 'token') {
           onToken?.(parsed.data?.token ?? '')
+        } else if (parsed.event === 'status') {
+          onStatus?.(parsed.data)
         } else if (parsed.event === 'done') {
           finished = true
           onDone?.(parsed.data)

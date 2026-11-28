@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import axios from 'axios'
-import { computed, nextTick, onBeforeUnmount, reactive, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 
 import MessageBubble from '@/components/chat/MessageBubble.vue'
-import { easyChat, streamChat } from '@/stores/chat'
+import PromptManager from '@/components/chat/PromptManager.vue'
+import { easyChat, listPrompts, streamChat } from '@/stores/chat'
 
 defineOptions({ name: 'ChatView' })
 
@@ -16,10 +17,29 @@ interface ChatMessage {
   role: MessageRole
   content: string
   status: MessageStatus
+  meta?: string
+}
+
+interface PromptItem {
+  id: string
+  name: string
+  description?: string
+  builtin: boolean
+}
+
+interface JudgeResult {
+  winner: 'A' | 'B' | 'tie'
+  scoreA: number
+  scoreB: number
+  reason?: string
+  fallback?: boolean
 }
 
 const MODE_KEY = 'workmind_chat_mode'
 const SESSION_KEY = 'workmind_chat_session_id'
+const USER_KEY = 'workmind_user_id'
+const PROMPT_KEY = 'workmind_chat_prompt_id'
+const JUDGE_KEY = 'workmind_chat_judge'
 
 const messages = ref<ChatMessage[]>([])
 const input = ref('')
@@ -28,6 +48,13 @@ const isSending = ref(false)
 const mode = ref<ChatMode>(localStorage.getItem(MODE_KEY) === 'simple' ? 'simple' : 'stream')
 const listRef = ref<HTMLElement | null>(null)
 const inputRef = ref<HTMLTextAreaElement | null>(null)
+
+// prompt 选择与高质量模式
+const prompts = ref<PromptItem[]>([])
+const selectedPromptId = ref(localStorage.getItem(PROMPT_KEY) || '')
+const promptMenuOpen = ref(false)
+const promptManagerOpen = ref(false)
+const judgeEnabled = ref(localStorage.getItem(JUDGE_KEY) === '1')
 
 let nextId = 0
 // 当前流式请求的控制器，用于「停止生成」
@@ -46,8 +73,70 @@ const sessionId = (() => {
   return id
 })()
 
+// 用户 ID 持久化：画像按 userId 跨会话累积，不能复用一次性会话 ID
+const userId = (() => {
+  const saved = localStorage.getItem(USER_KEY)
+  if (saved) return saved
+  const id =
+    typeof crypto !== 'undefined' && 'randomUUID' in crypto
+      ? `u-${crypto.randomUUID()}`
+      : `u-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+  localStorage.setItem(USER_KEY, id)
+  return id
+})()
+
 const canSend = computed(() => input.value.trim() !== '' && !isSending.value)
 const modeLabel = computed(() => (mode.value === 'stream' ? '流式对话' : '简单对话'))
+const currentPromptName = computed(
+  () => prompts.value.find((item) => item.id === selectedPromptId.value)?.name || '通用',
+)
+
+// ── Prompt 选择 ────────────────────────────────────────────────
+
+async function loadPrompts() {
+  try {
+    const response = await listPrompts()
+    prompts.value = (response.data?.prompts ?? []) as PromptItem[]
+    // 选中的自定义 prompt 已被删除时回退到通用
+    if (selectedPromptId.value && !prompts.value.some((item) => item.id === selectedPromptId.value)) {
+      selectPrompt('')
+    }
+  } catch {
+    // 后端不可用时保持通用角色，不阻塞对话
+    prompts.value = []
+  }
+}
+
+function selectPrompt(id: string) {
+  selectedPromptId.value = id
+  localStorage.setItem(PROMPT_KEY, id)
+  promptMenuOpen.value = false
+  inputRef.value?.focus()
+}
+
+async function onPromptsChanged() {
+  await loadPrompts()
+}
+
+function openPromptManager() {
+  promptMenuOpen.value = false
+  promptManagerOpen.value = true
+}
+
+function toggleJudge() {
+  if (isSending.value) return
+  judgeEnabled.value = !judgeEnabled.value
+  localStorage.setItem(JUDGE_KEY, judgeEnabled.value ? '1' : '0')
+}
+
+function formatJudge(judge: JudgeResult): string {
+  const winner = judge.winner === 'B' ? '候选 B' : judge.winner === 'tie' ? '平局' : '候选 A'
+  const scores = `A ${judge.scoreA} / B ${judge.scoreB}`
+  const reason = judge.reason ? ` · ${judge.reason}` : ''
+  return `高质量评审 · ${winner} · ${scores}${reason}`
+}
+
+onMounted(loadPrompts)
 
 // 生成过程中不允许切换模式，避免同一个占位消息收到两种来源的回复
 function toggleMode() {
@@ -108,9 +197,16 @@ function stopStreaming() {
 // 简单对话：一次性返回
 async function sendSimple(text: string, reply: ChatMessage) {
   try {
-    const response = await easyChat({ message: text })
-    reply.content = normalizeContent(response.data?.content) || '（没有收到回复内容）'
+    const response = await easyChat({
+      message: text,
+      userId,
+      promptId: selectedPromptId.value || undefined,
+      judge: judgeEnabled.value,
+    })
+    const data = response.data as { content?: unknown; judge?: JudgeResult } | undefined
+    reply.content = normalizeContent(data?.content) || '（没有收到回复内容）'
     reply.status = 'ok'
+    if (data?.judge) reply.meta = formatJudge(data.judge)
   } catch (error) {
     if (axios.isAxiosError(error)) {
       const data = error.response?.data as { error?: { message?: string } } | undefined
@@ -134,17 +230,29 @@ async function sendStream(text: string, reply: ChatMessage) {
     await streamChat({
       message: text,
       sessionId,
+      userId,
+      promptId: selectedPromptId.value || undefined,
+      judge: judgeEnabled.value,
       signal: controller.signal,
+      onStatus(data: unknown) {
+        const payload = data as { message?: string } | undefined
+        if (payload?.message) reply.meta = payload.message
+      },
       onToken(token: string) {
         reply.content += token
         // pending 状态下气泡只显示「正在思考」，收到首字后切到 ok 才渲染正文
         reply.status = 'ok'
+        reply.meta = ''
         scheduleScroll()
       },
       // 服务端推送的 error 事件：保留已生成内容，再提示失败
       onError(data: unknown) {
         const payload = data as { message?: string } | undefined
         serverError = payload?.message || '生成失败，请稍后重试'
+      },
+      onDone(data: unknown) {
+        const payload = data as { judge?: JudgeResult } | undefined
+        if (payload?.judge) reply.meta = formatJudge(payload.judge)
       },
     })
 
@@ -229,7 +337,77 @@ onBeforeUnmount(() => {
         <h2 class="chat-title">智能对话</h2>
         <p class="chat-subtitle">WorkMind AI · 智能办公助手</p>
       </div>
+
       <div class="chat-actions">
+        <div class="prompt-picker">
+          <button
+            class="mode-toggle prompt-toggle"
+            type="button"
+            :disabled="isSending"
+            title="切换回答风格"
+            @click="promptMenuOpen = !promptMenuOpen"
+          >
+            <span class="prompt-symbol" aria-hidden="true">◇</span>
+            <span class="prompt-label">{{ currentPromptName }}</span>
+            <span class="chevron" aria-hidden="true">▾</span>
+          </button>
+
+          <div v-if="promptMenuOpen" class="prompt-backdrop" @click="promptMenuOpen = false"></div>
+
+          <div v-if="promptMenuOpen" class="prompt-menu" role="menu">
+            <button
+              class="menu-item"
+              :class="{ active: !selectedPromptId }"
+              type="button"
+              role="menuitem"
+              @click="selectPrompt('')"
+            >
+              <span class="menu-name">通用</span>
+              <span class="menu-desc">默认办公助手</span>
+            </button>
+
+            <div v-if="prompts.length" class="menu-divider"></div>
+
+            <button
+              v-for="prompt in prompts"
+              :key="prompt.id"
+              class="menu-item"
+              :class="{ active: selectedPromptId === prompt.id }"
+              type="button"
+              role="menuitem"
+              @click="selectPrompt(prompt.id)"
+            >
+              <span class="menu-name">
+                {{ prompt.name }}
+                <span v-if="prompt.builtin" class="mini-badge">内置</span>
+              </span>
+              <span class="menu-desc">{{ prompt.description || '自定义 prompt' }}</span>
+            </button>
+
+            <div class="menu-divider"></div>
+
+            <button class="menu-item manage" type="button" role="menuitem" @click="openPromptManager">
+              ＋ 管理 Prompt
+            </button>
+          </div>
+        </div>
+
+        <button
+          class="mode-toggle judge-toggle"
+          :class="{ active: judgeEnabled }"
+          type="button"
+          :disabled="isSending"
+          :title="
+            judgeEnabled
+              ? '已开启：生成两个答案并评审，质量更高但每条消息 3 次模型调用'
+              : '开启后生成两个答案并评审，选出更好的一个'
+          "
+          @click="toggleJudge"
+        >
+          <span class="judge-dot" aria-hidden="true"></span>
+          高质量
+        </button>
+
         <button
           class="mode-toggle"
           type="button"
@@ -244,6 +422,7 @@ onBeforeUnmount(() => {
           ></span>
           {{ modeLabel }}
         </button>
+
         <button
           class="btn btn-ghost"
           type="button"
@@ -262,13 +441,14 @@ onBeforeUnmount(() => {
         <p>可以让我写总结、改文案、解释代码，或者聊聊任何问题。</p>
       </div>
 
-      <MessageBubble
-        v-for="message in messages"
-        :key="message.id"
-        :role="message.role"
-        :content="message.content"
-        :status="message.status"
-      />
+      <div v-for="message in messages" :key="message.id" class="message-item">
+        <MessageBubble
+          :role="message.role"
+          :content="message.content"
+          :status="message.status"
+        />
+        <p v-if="message.meta" class="judge-meta">{{ message.meta }}</p>
+      </div>
     </div>
 
     <footer class="composer">
@@ -296,10 +476,18 @@ onBeforeUnmount(() => {
         </button>
       </div>
       <p class="composer-hint">
-        {{ mode === 'stream' ? '流式对话 · 逐字实时回复' : '简单对话 · 一次性返回' }} · Enter 发送 ·
-        Shift + Enter 换行 · 内容由 AI 生成，请注意甄别
+        {{ currentPromptName }} · {{ mode === 'stream' ? '流式对话' : '简单对话' }}
+        <template v-if="judgeEnabled"> · 高质量模式</template>
+        · Enter 发送 · Shift + Enter 换行
       </p>
     </footer>
+
+    <PromptManager
+      :open="promptManagerOpen"
+      :prompts="prompts"
+      @close="promptManagerOpen = false"
+      @changed="onPromptsChanged"
+    />
   </div>
 </template>
 
@@ -340,10 +528,12 @@ onBeforeUnmount(() => {
 .chat-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: var(--space-sm);
 }
 
-/* 模式切换按钮：一个小圆点 + 当前模式名 */
+/* 顶部胶囊按钮（模式 / 高质量 / prompt） */
 .mode-toggle {
   display: inline-flex;
   align-items: center;
@@ -386,6 +576,134 @@ onBeforeUnmount(() => {
   background: var(--color-text-muted);
 }
 
+/* ── Prompt 选择 ── */
+.prompt-picker {
+  position: relative;
+}
+
+.prompt-toggle {
+  max-width: 180px;
+}
+
+.prompt-symbol {
+  color: var(--color-primary);
+  font-size: 11px;
+}
+
+.prompt-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chevron {
+  font-size: 10px;
+  opacity: 0.7;
+}
+
+.prompt-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+}
+
+.prompt-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 21;
+  display: flex;
+  flex-direction: column;
+  width: 240px;
+  max-height: 320px;
+  padding: 6px;
+  overflow-y: auto;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  box-shadow: 0 12px 30px rgba(15, 23, 42, 0.16);
+}
+
+.menu-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  text-align: left;
+  transition: background var(--transition);
+}
+
+.menu-item:hover {
+  background: var(--color-bg);
+}
+
+.menu-item.active {
+  background: var(--color-primary-bg);
+}
+
+.menu-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--color-text);
+}
+
+.menu-item.active .menu-name {
+  color: var(--color-primary);
+}
+
+.menu-desc {
+  font-size: 11px;
+  color: var(--color-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+.mini-badge {
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--color-primary-bg);
+  color: var(--color-primary);
+  font-size: 10px;
+  font-weight: 500;
+}
+
+.menu-divider {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--color-border);
+}
+
+.menu-item.manage {
+  color: var(--color-primary);
+  font-size: 12px;
+}
+
+/* ── 高质量开关 ── */
+.judge-toggle.active {
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+}
+
+.judge-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--color-text-muted);
+  transition: background var(--transition), box-shadow var(--transition);
+}
+
+.judge-toggle.active .judge-dot {
+  background: var(--color-primary);
+  box-shadow: 0 0 0 3px var(--color-primary-bg);
+}
+
 .chat-header .btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
@@ -411,6 +729,18 @@ onBeforeUnmount(() => {
   font-size: 1rem;
   font-weight: 600;
   color: var(--color-text);
+}
+
+.message-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.judge-meta {
+  padding-left: 40px;
+  font-size: 11px;
+  color: var(--color-text-muted);
 }
 
 .composer {
@@ -502,11 +832,21 @@ onBeforeUnmount(() => {
 
 @media (max-width: 768px) {
   .chat-header {
+    flex-wrap: wrap;
     padding: var(--space-sm) var(--space-md);
   }
 
   .chat-subtitle {
     display: none;
+  }
+
+  .chat-actions {
+    width: 100%;
+    justify-content: flex-start;
+  }
+
+  .prompt-toggle {
+    max-width: 140px;
   }
 
   .message-list {

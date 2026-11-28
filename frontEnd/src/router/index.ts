@@ -26,12 +26,6 @@ const router = createRouter({
       meta: { title: '智能体' },
     },
     {
-      path: '/prompt',
-      name: 'prompt',
-      component: () => import('../views/prompt/index.vue'),
-      meta: { title: '提示词' },
-    },
-    {
       path: '/workflow',
       name: 'workflow',
       component: () => import('../views/workflow/index.vue'),

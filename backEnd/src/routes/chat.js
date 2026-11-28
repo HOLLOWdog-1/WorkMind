@@ -3,7 +3,17 @@
 import express from 'express'
 import { HumanMessage, AIMessage, SystemMessage } from '@langchain/core/messages'
 import { chatModel, streamingModel } from '../services/model.js'
+import {
+  getProfile,
+  getProfilePrompt,
+  collectProfile,
+  deleteProfile,
+  isClearProfileIntent,
+} from '../services/profile.js'
+import { listPrompts, getPrompt, createPrompt, deletePrompt } from '../services/prompt.js'
+import { generateTwoAndJudge } from '../services/judge.js'
 import { logger } from '../utils/logger.js'
+import { createHttpError } from '../middleware/index.js'
 
 export const chatRouter = express.Router()
 
@@ -13,6 +23,21 @@ const ROLES = {
   tech:    '你是资深技术顾问，精通 Vue3、React、Node.js 等前端技术栈。回答要有代码示例，说明清楚原理。',
   hr:      '你是 HR 助理，熟悉劳动法规、公司政策、绩效管理、招聘流程。回答要有温度，兼顾政策合规和员工关怀。',
   legal:   '你是法务助理，熟悉合同法、知识产权、劳动合同。回答要严谨，必要时建议咨询专业律师。',
+}
+
+// 告诉模型系统具备清除画像的能力，避免用户询问时被误导为「无法删除」
+const CAPABILITY_HINT = '\n能力说明：系统会长期记住用户画像。用户可以随时说「请清除我的画像」或「忘掉我」，系统会自动执行清除，届时你只需确认清除结果。'
+
+/** 解析 promptId：命中则用自定义/内置 prompt，否则回退到角色预设 */
+function resolveBasePrompt(promptId, role = 'default') {
+  const promptRecord = promptId ? getPrompt(promptId) : null
+  if (promptRecord) return promptRecord.content
+  return ROLES[role] || ROLES.default
+}
+
+/** 兼容 query 字符串和 JSON boolean */
+function readBool(value) {
+  return value === true || value === 'true' || value === '1'
 }
 
 // ── 配置常量 ───────────────────────────────────────────────────
@@ -79,18 +104,92 @@ function enqueue(sessionId, task) {
 // ── 一次性对话 ─────────────────────────────────────────────────
 chatRouter.post('/easyChat', async (req, res) => {
   // 同时支持 ?message=xxx 和 JSON body { "message": "xxx" }
-  const message = req.query.message ?? req.body?.message
+  const body = req.body ?? {}
+  const message = req.query.message ?? body.message
+  const userId = body.userId ?? req.query.userId ?? 'anonymous'
+  const promptId = body.promptId ?? req.query.promptId
+  const judgeEnabled = readBool(body.judge ?? req.query.judge)
 
   if (typeof message !== 'string' || message.trim() === '') {
-    return res.status(400).json({ error: { message: '缺少 message 参数' } })
+    throw createHttpError(400, 'MISSING_MESSAGE', '缺少 message 参数')
+  }
+
+  // 用户在对话中明确要求清除画像：同步删除，让模型在回复里确认
+  const clearRequested = isClearProfileIntent(message)
+  if (clearRequested) {
+    deleteProfile(userId)
+    logger.info('profile cleared by user intent', { userId })
+  }
+
+  // prompt 由 promptId 决定，未选择时回退到通用角色；画像注入只读内存
+  const basePrompt = resolveBasePrompt(promptId)
+  const systemPrompt = clearRequested
+    ? `${basePrompt}\n系统提示：用户本轮明确要求清除其长期画像，系统已执行清除。请先用一句话确认已清除，再继续回答用户的其他需求。`
+    : `${basePrompt}${getProfilePrompt(userId)}${CAPABILITY_HINT}`
+
+  // 高质量模式：生成两个候选答案并评审，返回更优的那个
+  if (judgeEnabled) {
+    const { content, judge } = await generateTwoAndJudge({ systemPrompt, userMessage: message })
+
+    if (!clearRequested) collectProfile(userId, message, content)
+
+    return res.json({ content, judge })
   }
 
   const result = await chatModel.invoke([
-    new SystemMessage(ROLES.default),
+    new SystemMessage(systemPrompt),
     new HumanMessage(message),
   ])
 
-  res.json({ content: result.content })
+  const content = messageText(result)
+
+  // 非阻塞收集：清除轮跳过，否则又会把「清除画像」抽成新的画像
+  if (!clearRequested) collectProfile(userId, message, content)
+
+  res.json({ content })
+})
+
+// ── Prompt 管理 ────────────────────────────────────────────────
+chatRouter.get('/prompts', (req, res) => {
+  res.json({ prompts: listPrompts() })
+})
+
+chatRouter.post('/prompts', (req, res) => {
+  const body = req.body ?? {}
+  const result = createPrompt({
+    name: body.name,
+    description: body.description,
+    content: body.content,
+  })
+
+  if (!result.ok) {
+    throw createHttpError(400, result.code, result.message)
+  }
+
+  res.status(201).json({ prompt: result.prompt })
+})
+
+chatRouter.delete('/prompts/:id', (req, res) => {
+  const result = deletePrompt(req.params.id)
+  if (!result.ok) {
+    throw createHttpError(
+      result.code === 'PROMPT_NOT_FOUND' ? 404 : 403,
+      result.code,
+      result.message,
+    )
+  }
+  res.json({ deleted: true })
+})
+
+// ── 画像查询 / 清除（调试 / 前端设置页使用） ───────────────────
+chatRouter.get('/profile/:userId', (req, res) => {
+  res.json({ profile: getProfile(req.params.userId) })
+})
+
+// 显式清除接口：对话内也可以用自然语言触发（isClearProfileIntent）
+chatRouter.delete('/profile/:userId', (req, res) => {
+  const deleted = deleteProfile(req.params.userId)
+  res.json({ deleted })
 })
 
 // ── 流式对话（SSE） ────────────────────────────────────────────
@@ -107,17 +206,22 @@ chatRouter.post('/stream', async (req, res) => {
   const sessionId = body.sessionId ?? req.query.sessionId ?? 'default'
   const role = body.role ?? req.query.role ?? 'default'
   const userId = body.userId ?? req.query.userId ?? 'anonymous'
+  const promptId = body.promptId ?? req.query.promptId
+  const judgeEnabled = readBool(body.judge ?? req.query.judge)
 
   console.log('stream request', { body: req.body, query: req.query })
 
   // 参数校验必须在写 SSE 头之前，这样还能返回正常的 JSON 错误
   if (typeof message !== 'string' || message.trim() === '') {
-    return res.status(400).json({ error: { message: '缺少 message 参数' } })
+    throw createHttpError(400, 'MISSING_MESSAGE', '缺少 message 参数')
   }
   if (message.length > MAX_MESSAGE_LENGTH) {
-    return res.status(413).json({
-      error: { message: `消息过长，最多 ${MAX_MESSAGE_LENGTH} 字` },
-    })
+    throw createHttpError(
+      413,
+      'MESSAGE_TOO_LONG',
+      `消息过长，最多 ${MAX_MESSAGE_LENGTH} 字`,
+      { maxLength: MAX_MESSAGE_LENGTH, actualLength: message.length },
+    )
   }
 
   // SSE 响应头
@@ -151,13 +255,60 @@ chatRouter.post('/stream', async (req, res) => {
 
   try {
     await enqueue(sessionId, async () => {
-      // 1. 组装 system prompt：角色预设（后续可拼接用户画像）
-      const systemPrompt = ROLES[role] || ROLES.default
-      // TODO: 接入 getProfile(userId) 后把用户画像拼进 systemPrompt
+      // 1. 用户在对话中要求清除画像：同步删除画像 + 当前会话历史
+      const clearRequested = isClearProfileIntent(message)
+      if (clearRequested) {
+        deleteProfile(userId)
+        sessions.delete(sessionId)
+        logger.info('profile cleared by user intent', { userId, sessionId })
+      }
 
-      // 2. 取当前会话历史，并按 token 预算裁剪
+      // 2. 组装 system prompt：promptId 优先，其次角色预设；再拼画像（同步读内存）
+      const basePrompt = resolveBasePrompt(promptId, role)
+      const systemPrompt = clearRequested
+        ? `${basePrompt}\n系统提示：用户本轮明确要求清除其长期画像，系统已执行清除。请先用一句话确认已清除，再继续回答用户的其他需求。`
+        : `${basePrompt}${getProfilePrompt(userId)}${CAPABILITY_HINT}`
+
+      // 3. 取当前会话历史，并按 token 预算裁剪
       const history = getHistory(sessionId)
       const contextMessages = trimHistory(history, MAX_HISTORY_TOKENS)
+
+      // 高质量模式：先生成两个候选答案并评审，再把最终答案一次性推送
+      if (judgeEnabled) {
+        send('status', { stage: 'judging', message: '正在生成两个候选答案并评审…' })
+
+        const judged = await generateTwoAndJudge({
+          systemPrompt,
+          userMessage: message,
+          history: contextMessages,
+        })
+
+        if (!clientGone) {
+          send('token', { token: judged.content })
+
+          history.push(new HumanMessage(message), new AIMessage(judged.content))
+          while (history.length > MAX_HISTORY_MESSAGES) history.splice(0, 2)
+
+          send('done', {
+            sessionId,
+            finishReason: 'stop',
+            judge: judged.judge,
+          })
+
+          logger.info('stream judge done', {
+            sessionId,
+            userId,
+            role,
+            winner: judged.judge.winner,
+            scoreA: judged.judge.scoreA,
+            scoreB: judged.judge.scoreB,
+          })
+
+          if (!clearRequested) collectProfile(userId, message, judged.content)
+        }
+
+        return
+      }
 
       const messages = [
         new SystemMessage(systemPrompt),
@@ -209,6 +360,9 @@ chatRouter.post('/stream', async (req, res) => {
           inputTokens,
           outputTokens,
         })
+
+        // 非阻塞收集画像：清除轮跳过，否则又会把「清除画像」抽成新画像
+        if (!clearRequested) collectProfile(userId, message, fullReply)
       }
     })
   } catch (error) {

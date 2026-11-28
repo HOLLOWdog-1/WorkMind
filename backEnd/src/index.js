@@ -30,7 +30,14 @@ app.use('/chat',  chatRouter )
 
 // 404（Express 5：不写路径即为全匹配兜底，裸 '*' 会触发 path-to-regexp 报错）
 app.use((req, res) => {
-  res.status(404).json({ error: { message: '接口不存在' } })
+  res.status(404).json({
+    error: {
+      code: 'NOT_FOUND',
+      message: `接口不存在：${req.method} ${req.originalUrl || req.url}`,
+      status: 404,
+      traceId: req.traceId,
+    },
+  })
 })
 
 // 错误处理（必须在所有路由之后）
