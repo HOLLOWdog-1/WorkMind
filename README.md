@@ -25,6 +25,8 @@
 | `src/config/index.js` | 从 `process.env` 读配置 | 加配置项 |
 | `src/routes/chat.js` | `POST /chat/easyChat`，调 `chatModel.invoke` | 改对话逻辑 |
 | `src/routes/health.js` | `GET /health`（含 cache 统计）、`GET /health/live` | 健康检查 |
+| `src/routes/erp.js` | `POST /erp/approval` 发起审批、`GET /erp/approval/:id` 轮询状态 | ERP 审批流 |
+| `src/services/erp/approval.js` | 审批角色、`planApproval` 规划审批链、`startApproval` 后台链式执行、`getApprovalTask` 查询 | 改审批规则/角色 |
 | `src/services/model.js` | 构造 `ChatOpenAI`（baseURL 固定 `https://api.deepseek.com/v1`），导出单例 `chatModel` | 换模型/温度/流式 |
 | `src/services/cache.js` | `ExactCache` 单例：MD5(system+message) 精确缓存，TTL + 500 条简单淘汰 | 接缓存 |
 | `src/middleware/index.js` | `requestLogger`（生成 traceId、打耗时日志）、`errorMiddleware`（统一 `{error:{message,traceId}}`） | 日志/错误格式 |
@@ -47,6 +49,7 @@
 | `request/index.js` | axios 实例 `baseURL=http://localhost:3000`、默认 10s 超时。`request()` 支持位置参数或配置对象（`body` 是 `data` 别名） |
 | `stores/chat.js` | **不是 store，是 API 模块**：`easyChat(body, config)`，已把超时放宽到 60s |
 | `stores/agent.ts` | Agent API 模块：`listAgentTools` / `listAgentExamples` / `runAgent`（fetch + SSE） |
+| `stores/erp.ts` | ERP API 模块：`parseForm` / `startApproval` / `getApproval` |
 | `utils/sse.ts` | SSE 解析工具：`parseSseBlock` / `readSse` |
 | `components/agent/ToolIcon.vue` | 按工具名渲染对应 SVG 图标 |
 | `stores/app.js` | Pinia `app` store：`theme`（localStorage 持久化）+ `toasts`/`toast.success/error/...` |
@@ -55,7 +58,8 @@
 | `components/chat/MessageBubble.vue` | 只展示：props `role: 'user'|'assistant'`、`content`、`status: 'ok'|'pending'|'error'` |
 | `styles/global.css` | 全部设计令牌（CSS 变量）+ 深色主题（`html[data-theme="dark"]`）+ `.btn`、`.empty-state`、`.spinner` 等公共类 |
 | `views/agent/index.vue` | 智能体工作流页（已实现）：左侧会话列表；右侧内容区 = 顶部工具条 + 中部步骤时间线/流式回答 + 底部输入框；localStorage 持久化 |
-| `views/{knowledge,prompt,workflow,erp,monitor}/index.vue` | **占位页**，只有 `<h1>`，各 4 行。做功能时直接改这些文件 |
+| `views/erp/index.vue` | ERP 审批页（已实现）：左侧对话发起审批（自动识别报销/请假），右侧审批步骤条，5s 轮询 |
+| `views/{knowledge,prompt,workflow,monitor}/index.vue` | **占位页**，只有 `<h1>`，各 4 行。做功能时直接改这些文件 |
 | `views/HomeView.vue`、`AboutView.vue`、`components/HelloWorld.vue`、`TheWelcome.vue`、`WelcomeItem.vue`、`icons/*`、`assets/*` | Vue 脚手架残留，**未接入路由**，可忽略/删除 |
 
 别名：`@` → `frontEnd/src`（`vite.config.ts` 与 tsconfig 均已配）。
@@ -94,6 +98,9 @@ Node 版本要求（frontEnd engines）：`^22.18.0 || >=24.12.0`。包管理器
 | GET | `/agent/tools` | — | `{tools:[{name,label,description}]}` |
 | GET | `/agent/examples` | — | `{examples:[{id,title,task}]}` |
 | POST | `/agent/run` | `{task}`（SSE） | 事件：`tool_call` / `tool_result` / `token` / `done` / `error` |
+| POST | `/erp/parse` | `{text}` | `{formType, formData}`；无法识别返回 422 |
+| POST | `/erp/approval` | `{formType:'expense'\|'leave', formData}` | `{task}`，`status='running'`，含全部审批节点 |
+| GET | `/erp/approval/:id` | — | `{task}`，轮询至 `status` 为 `approved`/`rejected` |
 
 错误统一：`{ error: { message, traceId } }`；响应头带 `X-Trace-Id`。
 
@@ -106,6 +113,8 @@ const { data } = await easyChat({ message: '你好' })   // data.content
 ---
 
 ## 5. 执行任务前的取舍规则（省钱省时）
+
+> **最高优先级：不要过度思考、不要过度开发。** 只做用户点名要的功能，能 100 行不写 300 行；不主动加兜底链、抽象层、额外接口/配置；不确定先问一句再动手。
 
 1. **先读本文件**，再只打开第 2 节点名的那 1~2 个文件。占位页只有 4 行，不用读。
 2. 改 UI 前先看 `styles/global.css` 的变量名（`--color-*`、`--space-*`、`--radius-*`），**复用变量，别写死颜色/间距**。

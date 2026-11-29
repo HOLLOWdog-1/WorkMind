@@ -13,6 +13,7 @@ import { healthRouter } from './routes/health.js'
 import { chatRouter } from './routes/chat.js'
 import { embeddingsRouter } from './routes/embeddings.js'
 import { agentRouter } from './routes/agent.js'
+import { erpRouter } from './routes/erp.js'
 
 const app = express()
 
@@ -31,6 +32,7 @@ app.use('/health',        healthRouter)
 app.use('/chat',  chatRouter )
 app.use('/embeddings', embeddingsRouter)
 app.use('/agent', agentRouter)
+app.use('/erp', erpRouter)
 
 // 404（Express 5：不写路径即为全匹配兜底，裸 '*' 会触发 path-to-regexp 报错）
 app.use((req, res) => {

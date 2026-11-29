@@ -11,5 +11,6 @@
 - 加页面：`views/<name>/index.vue` + `router/index.ts` 加带 `meta.title` 的路由（侧栏自动生成）
 - 其余 6 个页面（knowledge/agent/prompt/workflow/erp/monitor）均为 4 行占位页
 - 本机 `node`/`npm` 若报 fnm 环境错误：`eval "$(fnm env --use-on-cd)"`
+- 铁律：不要过度思考、不要过度开发。只实现点名功能，最短路径；不主动加兜底、抽象层、额外接口；不确定先问一句
 - 约定：全中文；提交 `feat: 中文`；Vue 用 `<script setup lang="ts">` + scoped style
 - 不要提交 `.env` 中的真实密钥
