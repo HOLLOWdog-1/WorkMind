@@ -74,6 +74,9 @@ ENV/
 *.egg-info/
 .eggs/
 
+# ---------- Agent 生成物 ----------
+reports/
+
 # ---------- Misc ----------
 tmp/
 temp/

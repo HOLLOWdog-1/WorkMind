@@ -46,12 +46,16 @@
 | `router/index.ts` | 路由表。`/` 重定向到 `/chat`。7 个页面，全部懒加载 |
 | `request/index.js` | axios 实例 `baseURL=http://localhost:3000`、默认 10s 超时。`request()` 支持位置参数或配置对象（`body` 是 `data` 别名） |
 | `stores/chat.js` | **不是 store，是 API 模块**：`easyChat(body, config)`，已把超时放宽到 60s |
+| `stores/agent.ts` | Agent API 模块：`listAgentTools` / `listAgentExamples` / `runAgent`（fetch + SSE） |
+| `utils/sse.ts` | SSE 解析工具：`parseSseBlock` / `readSse` |
+| `components/agent/ToolIcon.vue` | 按工具名渲染对应 SVG 图标 |
 | `stores/app.js` | Pinia `app` store：`theme`（localStorage 持久化）+ `toasts`/`toast.success/error/...` |
 | `stores/counter.ts` | Vue 模板残留，未使用 |
 | `views/chat/index.vue` | 聊天页（已实现）：消息列表、pending 气泡、错误态、Enter 发送 / Shift+Enter 换行、输入框自增高、清空、自动滚底 |
 | `components/chat/MessageBubble.vue` | 只展示：props `role: 'user'|'assistant'`、`content`、`status: 'ok'|'pending'|'error'` |
 | `styles/global.css` | 全部设计令牌（CSS 变量）+ 深色主题（`html[data-theme="dark"]`）+ `.btn`、`.empty-state`、`.spinner` 等公共类 |
-| `views/{knowledge,agent,prompt,workflow,erp,monitor}/index.vue` | **占位页**，只有 `<h1>`，各 4 行。做功能时直接改这些文件 |
+| `views/agent/index.vue` | 智能体工作流页（已实现）：左侧会话列表；右侧内容区 = 顶部工具条 + 中部步骤时间线/流式回答 + 底部输入框；localStorage 持久化 |
+| `views/{knowledge,prompt,workflow,erp,monitor}/index.vue` | **占位页**，只有 `<h1>`，各 4 行。做功能时直接改这些文件 |
 | `views/HomeView.vue`、`AboutView.vue`、`components/HelloWorld.vue`、`TheWelcome.vue`、`WelcomeItem.vue`、`icons/*`、`assets/*` | Vue 脚手架残留，**未接入路由**，可忽略/删除 |
 
 别名：`@` → `frontEnd/src`（`vite.config.ts` 与 tsconfig 均已配）。
@@ -87,6 +91,9 @@ Node 版本要求（frontEnd engines）：`^22.18.0 || >=24.12.0`。包管理器
 | GET | `/health` | — | `{status:'healthy', uptime, cache:{size,hits,misses,hitRate,savedTokens}, version}` |
 | GET | `/health/live` | — | `{status:'ok', uptime}` |
 | POST | `/chat/easyChat` | `{message}`（body）或 `?message=` | `{content}`；缺参 400 `{error:{message}}` |
+| GET | `/agent/tools` | — | `{tools:[{name,label,description}]}` |
+| GET | `/agent/examples` | — | `{examples:[{id,title,task}]}` |
+| POST | `/agent/run` | `{task}`（SSE） | 事件：`tool_call` / `tool_result` / `token` / `done` / `error` |
 
 错误统一：`{ error: { message, traceId } }`；响应头带 `X-Trace-Id`。
 
@@ -118,7 +125,7 @@ const { data } = await easyChat({ message: '你好' })   // data.content
 - RAG 相关依赖已装（chromadb、pdf-parse、multer、langchain textsplitters），但**代码未接入**；`CACHE_TTL`/`CHROMA_URL` 配置已备好。
 - `services/cache.js` 已实现并挂在 `/health` 统计里，但 `routes/chat.js` **尚未使用缓存**。
 - 对话是非流式的（`streaming: false`）；前端用 pending 气泡模拟「正在思考」。
-- 知识库 / 智能体 / 提示词 / 工作流 / ERP / 监控 六个页面均为占位。
+- 智能体页（`/agent`）已接入 `/agent/run` 流式接口；知识库 / 提示词 / 工作流 / ERP / 监控 仍为占位。
 - 顶栏通知、设置、个人中心均为占位按钮。
 
 ---
