@@ -27,6 +27,8 @@
 | `src/routes/health.js` | `GET /health`（含 cache 统计）、`GET /health/live` | 健康检查 |
 | `src/routes/erp.js` | `POST /erp/approval` 发起审批、`GET /erp/approval/:id` 轮询状态 | ERP 审批流 |
 | `src/services/erp/approval.js` | 审批角色、`planApproval` 规划审批链、`startApproval` 后台链式执行、`getApprovalTask` 查询 | 改审批规则/角色 |
+| `src/routes/workflow.js` | 工作流模板、SSE 启动/恢复（`step/token/paused/done`） | 改工作流接口 |
+| `src/services/workflow/workflow.js` | 4 个 LangGraph 工作流（周报/会议/邮件/PRD）、`WORKFLOW_META` | 改工作流节点 |
 | `src/services/model.js` | 构造 `ChatOpenAI`（baseURL 固定 `https://api.deepseek.com/v1`），导出单例 `chatModel` | 换模型/温度/流式 |
 | `src/services/cache.js` | `ExactCache` 单例：MD5(system+message) 精确缓存，TTL + 500 条简单淘汰 | 接缓存 |
 | `src/middleware/index.js` | `requestLogger`（生成 traceId、打耗时日志）、`errorMiddleware`（统一 `{error:{message,traceId}}`） | 日志/错误格式 |
@@ -50,6 +52,7 @@
 | `stores/chat.js` | **不是 store，是 API 模块**：`easyChat(body, config)`，已把超时放宽到 60s |
 | `stores/agent.ts` | Agent API 模块：`listAgentTools` / `listAgentExamples` / `runAgent`（fetch + SSE） |
 | `stores/erp.ts` | ERP API 模块：`parseForm` / `startApproval` / `getApproval` |
+| `stores/workflow.ts` | 工作流 API 模块：`listWorkflowTemplates` / `startWorkflow` / `resumeWorkflow`（SSE） |
 | `utils/sse.ts` | SSE 解析工具：`parseSseBlock` / `readSse` |
 | `components/agent/ToolIcon.vue` | 按工具名渲染对应 SVG 图标 |
 | `stores/app.js` | Pinia `app` store：`theme`（localStorage 持久化）+ `toasts`/`toast.success/error/...` |
@@ -59,7 +62,8 @@
 | `styles/global.css` | 全部设计令牌（CSS 变量）+ 深色主题（`html[data-theme="dark"]`）+ `.btn`、`.empty-state`、`.spinner` 等公共类 |
 | `views/agent/index.vue` | 智能体工作流页（已实现）：左侧会话列表；右侧内容区 = 顶部工具条 + 中部步骤时间线/流式回答 + 底部输入框；localStorage 持久化 |
 | `views/erp/index.vue` | ERP 审批页（已实现）：左侧对话发起审批（自动识别报销/请假），右侧审批步骤条，5s 轮询 |
-| `views/{knowledge,prompt,workflow,monitor}/index.vue` | **占位页**，只有 `<h1>`，各 4 行。做功能时直接改这些文件 |
+| `views/workflow/index.vue` | 工作流页（已实现）：左侧模板列表，右侧输入 + 步骤条 + 流式结果 + 人工审核继续 |
+| `views/{knowledge,prompt,monitor}/index.vue` | **占位页**，只有 `<h1>`，各 4 行。做功能时直接改这些文件 |
 | `views/HomeView.vue`、`AboutView.vue`、`components/HelloWorld.vue`、`TheWelcome.vue`、`WelcomeItem.vue`、`icons/*`、`assets/*` | Vue 脚手架残留，**未接入路由**，可忽略/删除 |
 
 别名：`@` → `frontEnd/src`（`vite.config.ts` 与 tsconfig 均已配）。
@@ -101,6 +105,9 @@ Node 版本要求（frontEnd engines）：`^22.18.0 || >=24.12.0`。包管理器
 | POST | `/erp/parse` | `{text}` | `{formType, formData}`；无法识别返回 422 |
 | POST | `/erp/approval` | `{formType:'expense'\|'leave', formData}` | `{task}`，`status='running'`，含全部审批节点 |
 | GET | `/erp/approval/:id` | — | `{task}`，轮询至 `status` 为 `approved`/`rejected` |
+| GET | `/workflow/templates` | — | `{templates:[{id,name,description,steps}]}` |
+| POST | `/workflow/start/stream` | `{type,input}`（SSE） | 事件：`step` / `token` / `paused` / `done` / `error` |
+| POST | `/workflow/resume/stream` | `{type,threadId,feedback}`（SSE） | 人工审核后恢复，事件同上 |
 
 错误统一：`{ error: { message, traceId } }`；响应头带 `X-Trace-Id`。
 
@@ -134,7 +141,7 @@ const { data } = await easyChat({ message: '你好' })   // data.content
 - RAG 相关依赖已装（chromadb、pdf-parse、multer、langchain textsplitters），但**代码未接入**；`CACHE_TTL`/`CHROMA_URL` 配置已备好。
 - `services/cache.js` 已实现并挂在 `/health` 统计里，但 `routes/chat.js` **尚未使用缓存**。
 - 对话是非流式的（`streaming: false`）；前端用 pending 气泡模拟「正在思考」。
-- 智能体页（`/agent`）已接入 `/agent/run` 流式接口；知识库 / 提示词 / 工作流 / ERP / 监控 仍为占位。
+- 智能体、ERP 审批、工作流三个页面已实现；知识库 / 提示词 / 监控 仍为占位。
 - 顶栏通知、设置、个人中心均为占位按钮。
 
 ---
