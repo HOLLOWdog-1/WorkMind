@@ -1,6 +1,5 @@
-import { ChatOpenAI } from '@langchain/openai'
+import { ChatOpenAI, OpenAIEmbeddings } from '@langchain/openai'
 import { config } from '../config/index.js'
-import { OllamaEmbeddings } from '@langchain/ollama'
 
 export function createChatModel({ temperature = 0.7, streaming = false, callbacks = [] } = {}) {
     return new ChatOpenAI({
@@ -23,9 +22,13 @@ export const chatModel = createChatModel({ temperature: 0.7, streaming: false })
 export const streamingModel = createChatModel({ temperature: 0.7, streaming: true })
 
 export const createEmbeddings = () => {
-    return new OllamaEmbeddings({
-        model: config.ai.ollamaEmbedModel,
-        baseUrl: config.ai.ollamaBaseUrl
+    return new OpenAIEmbeddings({
+        // 请求体必须带 model 字段：服务未提供模型名时用通用默认值，由服务端忽略或按默认模型处理
+        model: config.ai.embedModel || 'text-embedding-ada-002',
+        apiKey: config.ai.embedKey,
+        configuration: { baseURL: config.ai.embedBaseUrl },
+        // 百炼单次请求最多 10 条文本
+        batchSize: 10,
     })
 }
 

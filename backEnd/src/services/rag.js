@@ -65,7 +65,7 @@ async function embed(texts, kind) {
       : await embeddings.embedDocuments(texts)
   } catch (error) {
     const wrapped = new Error(
-      `向量化失败：${error?.message || '未知错误'}。请确认 Ollama 已启动，并已拉取 embedding 模型`,
+      `向量化失败：${error?.message || '未知错误'}。请检查 EMBED_API_KEY 是否有效、账户是否有 embedding 模型权限`,
     )
     wrapped.status = 503
     wrapped.code = 'EMBEDDING_UNAVAILABLE'
