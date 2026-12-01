@@ -1,7 +1,13 @@
 import { ChatOpenAI, OpenAIEmbeddings } from '@langchain/openai'
 import { config } from '../config/index.js'
 
-export function createChatModel({ temperature = 0.7, streaming = false, callbacks = [] } = {}) {
+export interface createChatModelOptions {
+    temperature?: number
+    streaming?: boolean
+    callbacks?: []
+}
+
+export function createChatModel({ temperature = 0.7, streaming = false, callbacks = [] }: createChatModelOptions = {}) {
     return new ChatOpenAI({
         model: config.ai.primaryModel,
         apiKey: config.ai.deepseekKey,

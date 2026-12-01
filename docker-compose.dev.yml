@@ -1,0 +1,39 @@
+# workmind/docker-compose.dev.yml
+# 开发依赖：数据库 + 缓存。应用本身仍在宿主机用 npm run dev 跑
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: workmind-pg
+    environment:
+      POSTGRES_USER: workmind
+      POSTGRES_PASSWORD: workmind_dev
+      POSTGRES_DB: workmind
+    ports:
+      # 宿主机 5434 → 容器 5432，避免和本机/其他项目的 PostgreSQL 冲突
+      - "5434:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./backEnd/db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U workmind -d workmind"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: workmind-redis
+    ports:
+      - "6380:6379"
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  pgdata:
+  redisdata:

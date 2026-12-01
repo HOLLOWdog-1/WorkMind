@@ -4,8 +4,12 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "dev": "node --watch src/index.js",
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "dev": "tsx watch src/index.js",
+    "start": "tsx src/index.js",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:e2e": "playwright test"
   },
   "author": "",
   "license": "ISC",
@@ -16,15 +20,31 @@
     "@langchain/ollama": "^0.2.4",
     "@langchain/openai": "^0.3.0",
     "@langchain/textsplitters": "^0.1.0",
+    "bcryptjs": "3.0.3",
     "chromadb": "^1.9.0",
     "compression": "^1.7.4",
     "cors": "^2.8.5",
     "dotenv": "^16.4.5",
     "express": "^5.3.0",
     "helmet": "^7.1.0",
+    "ioredis": "5.11.1",
+    "jsonwebtoken": "9.0.3",
     "langchain": "^0.3.0",
     "multer": "^1.4.5-lts.1",
     "pdf-parse": "^2.4.5",
+    "pg": "8.23.1",
     "zod": "^3.23.8"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.1",
+    "@types/express": "4.17.25",
+    "@types/jsonwebtoken": "9.0.10",
+    "@types/node": "22.20.7",
+    "@types/pg": "8.23.1",
+    "@types/supertest": "7.2.1",
+    "supertest": "7.3.2",
+    "tsx": "4.23.15",
+    "typescript": "5.9.3",
+    "vitest": "2.1.9"
   }
 }
