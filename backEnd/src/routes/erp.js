@@ -23,7 +23,7 @@ erpRouter.post('/parse', async (req, res) => {
 })
 
 // 发起审批：{ formType: 'expense' | 'leave', formData: {...} }
-erpRouter.post('/approval', (req, res) => {
+erpRouter.post('/approval', async (req, res) => {
   const { formType, formData } = req.body ?? {}
 
   if (formType !== 'expense' && formType !== 'leave') {
@@ -34,12 +34,12 @@ erpRouter.post('/approval', (req, res) => {
   }
 
   // 立即返回任务快照，前端拿 id 轮询
-  res.status(201).json({ task: startApproval(formType, formData) })
+  res.status(201).json({ task: await startApproval(formType, formData) })
 })
 
 // 审批状态查询（前端每 5s 轮询，直到 status 不再是 running）
-erpRouter.get('/approval/:id', (req, res) => {
-  const task = getApprovalTask(req.params.id)
+erpRouter.get('/approval/:id', async (req, res) => {
+  const task = await getApprovalTask(req.params.id)
   if (!task) {
     throw createHttpError(404, 'APPROVAL_NOT_FOUND', '审批任务不存在')
   }

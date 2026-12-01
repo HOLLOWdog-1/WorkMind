@@ -1,15 +1,19 @@
-// 极简 RAG 功能组：文本切片 → embeddings 向量化 → 进程内 Map 缓存 → 余弦相似度检索
-// 不依赖向量数据库，适合小规模知识（几百个切片）；生产环境应换成 Chroma / pgvector
+// 极简 RAG 功能组：文本切片 → embeddings 向量化 → Postgres 落库 → 余弦相似度检索
 import { embeddings } from './model.js'
 import { logger } from '../utils/logger.js'
-
+import {
+  saveDocument,
+  listDocuments as repoListDocuments,
+  getDocument as repoGetDocument,
+  deleteDocument as repoDeleteDocument,
+  loadVectorChunks,
+  clearDocuments,
+  documentStats,
+} from '../repositories/docRepo.js'
 const DEFAULT_CHUNK_SIZE = 500     // 每个切片的目标字符数
 const DEFAULT_OVERLAP = 80         // 相邻切片重叠字符数，避免语义被切断
 const MAX_CHUNKS_PER_DOC = 200     // 单文档切片上限，防止超大文件撑爆内存
 const MIN_CHUNK_SIZE = 50
-
-// Map<docId, { id, title, source, chunkSize, chunks: [{ index, text, vector }], createdAt, updatedAt }>
-const documents = new Map()
 
 // 切片时优先在这些字符处断开，尽量不破坏句子
 const BREAK_CHARS = ['\n', '。', '！', '？', '；', '.', '!', '?', ';']
@@ -98,21 +102,8 @@ function createDocId(text) {
   return `doc-${Math.abs(hash).toString(36)}`
 }
 
-/** 去掉向量，返回适合接口输出的文档元信息 */
-function toMeta(doc) {
-  return {
-    id: doc.id,
-    title: doc.title,
-    source: doc.source,
-    chunkSize: doc.chunkSize,
-    chunkCount: doc.chunks.length,
-    createdAt: doc.createdAt,
-    updatedAt: doc.updatedAt,
-  }
-}
-
 /**
- * 切分 + 向量化，并把结果缓存到 Map
+ * 切分 + 向量化，并把结果写入数据库
  * @param {{ id?: string, title?: string, source?: string, text: string, chunkSize?: number, overlap?: number }} input
  * @returns {Promise<{ ok: true, document: Object } | { ok: false, code: string, message: string }>}
  */
@@ -136,31 +127,29 @@ export async function addDocument({
 
   const vectors = await embed(chunks, 'documents')
   const docId = typeof id === 'string' && id.trim() ? id.trim() : createDocId(content)
-  const now = new Date().toISOString()
-  const existing = documents.get(docId)
+  const size = Number(chunkSize) || DEFAULT_CHUNK_SIZE
 
-  const doc = {
-    id: docId,
-    title: String(title || '').trim() || docId,
-    source: String(source || '').trim(),
-    chunkSize: Number(chunkSize) || DEFAULT_CHUNK_SIZE,
-    chunks: chunks.map((chunk, index) => ({
+  const document = await saveDocument(
+    {
+      id: docId,
+      title: String(title || '').trim() || docId,
+      source: String(source || '').trim(),
+      chunkSize: size,
+      chars: content.length,
+    },
+    chunks.map((chunk, index) => ({
       index,
-      text: chunk,
-      vector: vectors[index] ?? [],
-    })),
-    createdAt: existing?.createdAt ?? now,
-    updatedAt: now,
-  }
+      content: chunk,
+      embedding: vectors[index] ?? [],
+    }))
+  )
 
-  documents.set(docId, doc)
-  logger.info('rag document cached', {
+  logger.info('rag document saved', {
     docId,
-    chunks: doc.chunks.length,
-    replaced: Boolean(existing),
+    chunks: document.chunkCount,
   })
 
-  return { ok: true, document: toMeta(doc) }
+  return { ok: true, document }
 }
 
 /**
@@ -182,27 +171,27 @@ export function addText(text, meta = {}) {
 export async function search(query, { topK = 5, minScore = 0.2 } = {}) {
   const question = String(query ?? '').trim()
   if (!question) return []
-  // 缓存为空时不必调用 embedding 服务
-  if (documents.size === 0) return []
+
+  const chunks = await loadVectorChunks()
+  // 没有文档时不必调用 embedding 服务
+  if (chunks.length === 0) return []
 
   const [queryVector] = await embed(question, 'query')
   const limit = Math.max(1, Math.min(Number(topK) || 5, 20))
   const threshold = Number(minScore) || 0
 
   const results = []
-  for (const doc of documents.values()) {
-    for (const chunk of doc.chunks) {
-      const score = cosineSimilarity(queryVector, chunk.vector)
-      if (score < threshold) continue
-      results.push({
-        docId: doc.id,
-        title: doc.title,
-        source: doc.source,
-        index: chunk.index,
-        text: chunk.text,
-        score: Number(score.toFixed(4)),
-      })
-    }
+  for (const chunk of chunks) {
+    const score = cosineSimilarity(queryVector, chunk.embedding)
+    if (score < threshold) continue
+    results.push({
+      docId: chunk.docId,
+      title: chunk.title,
+      source: chunk.source,
+      index: chunk.index,
+      text: chunk.text,
+      score: Number(score.toFixed(4)),
+    })
   }
 
   return results.sort((a, b) => b.score - a.score).slice(0, limit)
@@ -225,47 +214,25 @@ export async function buildRagContext(query, options) {
 
 /** 文档列表（不含向量） */
 export function listDocuments() {
-  return [...documents.values()]
-    .map(toMeta)
-    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+  return repoListDocuments()
 }
 
 /** 单个文档详情（含切片原文，不含向量） */
 export function getDocument(id) {
-  const doc = documents.get(id)
-  if (!doc) return null
-
-  return {
-    ...toMeta(doc),
-    chunks: doc.chunks.map((chunk) => ({ index: chunk.index, text: chunk.text })),
-  }
+  return repoGetDocument(id)
 }
 
 /** 删除文档，返回是否删除了 */
 export function deleteDocument(id) {
-  return documents.delete(id)
+  return repoDeleteDocument(id)
 }
 
-/** 清空全部缓存 */
+/** 清空全部文档 */
 export function clearCache() {
-  documents.clear()
+  return clearDocuments()
 }
 
-/** 缓存概况：文档数、切片数、向量维度 */
+/** 概况：文档数、切片数、向量维度 */
 export function cacheStats() {
-  let chunkCount = 0
-  let dimension = 0
-
-  for (const doc of documents.values()) {
-    chunkCount += doc.chunks.length
-    if (!dimension && doc.chunks[0]?.vector?.length) {
-      dimension = doc.chunks[0].vector.length
-    }
-  }
-
-  return {
-    documents: documents.size,
-    chunks: chunkCount,
-    dimension,
-  }
+  return documentStats()
 }

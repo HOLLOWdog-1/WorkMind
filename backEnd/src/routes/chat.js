@@ -1,5 +1,11 @@
 // server/src/routes/chat.js
 // 对话路由：一次性对话 + SSE 流式对话 + 会话历史 + 角色预设
+import {
+  ensureSession,
+  getHistory,
+  appendMessages,
+  clearHistory,
+} from '../repositories/sessionRepo.js'
 import express from 'express'
 import { HumanMessage, AIMessage, SystemMessage } from '@langchain/core/messages'
 import { chatModel, streamingModel } from '../services/model.js'
@@ -21,17 +27,17 @@ export const chatRouter = express.Router()
 // 内置角色预设
 const ROLES = {
   default: '你是 WorkMind AI，一个智能办公助手，回答简洁专业。',
-  tech:    '你是资深技术顾问，精通 Vue3、React、Node.js 等前端技术栈。回答要有代码示例，说明清楚原理。',
-  hr:      '你是 HR 助理，熟悉劳动法规、公司政策、绩效管理、招聘流程。回答要有温度，兼顾政策合规和员工关怀。',
-  legal:   '你是法务助理，熟悉合同法、知识产权、劳动合同。回答要严谨，必要时建议咨询专业律师。',
+  tech: '你是资深技术顾问，精通 Vue3、React、Node.js 等前端技术栈。回答要有代码示例，说明清楚原理。',
+  hr: '你是 HR 助理，熟悉劳动法规、公司政策、绩效管理、招聘流程。回答要有温度，兼顾政策合规和员工关怀。',
+  legal: '你是法务助理，熟悉合同法、知识产权、劳动合同。回答要严谨，必要时建议咨询专业律师。',
 }
 
 // 告诉模型系统具备清除画像的能力，避免用户询问时被误导为「无法删除」
 const CAPABILITY_HINT = '\n能力说明：系统会长期记住用户画像。用户可以随时说「请清除我的画像」或「忘掉我」，系统会自动执行清除，届时你只需确认清除结果。'
 
 /** 解析 promptId：命中则用自定义/内置 prompt，否则回退到角色预设 */
-function resolveBasePrompt(promptId, role = 'default') {
-  const promptRecord = promptId ? getPrompt(promptId) : null
+async function resolveBasePrompt(promptId, role = 'default') {
+  const promptRecord = promptId ? await getPrompt(promptId) : null
   if (promptRecord) return promptRecord.content
   return ROLES[role] || ROLES.default
 }
@@ -53,7 +59,6 @@ async function resolveRagBlock(message, useRag) {
   try {
     const context = await buildRagContext(message, { topK: 3 })
     if (!context) return ''
-
     return `\n\n以下是知识库中与该问题相关的资料，请优先依据资料回答；资料不足时明确说明：\n${context}`
   } catch (error) {
     logger.warn('rag context failed, fallback without knowledge', { error: error?.message })
@@ -67,13 +72,7 @@ const MAX_HISTORY_TOKENS = 2000       // 历史内容预算（估算值），超
 const MAX_MESSAGE_LENGTH = 4000       // 单条用户消息上限，防止刷爆上下文
 const HEARTBEAT_INTERVAL = 15000      // SSE 心跳间隔，避免代理掐断空闲连接
 
-// ── 会话历史（进程内存，重启即失效；生产环境应换成 Redis/数据库） ──
-const sessions = new Map()
-
-function getHistory(sessionId) {
-  if (!sessions.has(sessionId)) sessions.set(sessionId, [])
-  return sessions.get(sessionId)
-}
+// ── 会话历史存数据库（sessionRepo），这里只保留纯函数 ──
 
 /** 取出消息的纯文本内容（兼容 string / 多段 part 两种格式） */
 function messageText(message) {
@@ -114,7 +113,7 @@ const sessionQueues = new Map()
 function enqueue(sessionId, task) {
   const previous = sessionQueues.get(sessionId) ?? Promise.resolve()
   const run = previous.then(task, task)
-  const guarded = run.catch(() => {})
+  const guarded = run.catch(() => { })
   sessionQueues.set(sessionId, guarded)
   guarded.finally(() => {
     if (sessionQueues.get(sessionId) === guarded) sessionQueues.delete(sessionId)
@@ -139,16 +138,17 @@ chatRouter.post('/easyChat', async (req, res) => {
   // 用户在对话中明确要求清除画像：同步删除，让模型在回复里确认
   const clearRequested = isClearProfileIntent(message)
   if (clearRequested) {
-    deleteProfile(userId)
+    await deleteProfile(userId)
     logger.info('profile cleared by user intent', { userId })
   }
 
-  // prompt 由 promptId 决定，未选择时回退到通用角色；画像注入只读内存
-  const basePrompt = resolveBasePrompt(promptId)
+  // prompt 由 promptId 决定，未选择时回退到通用角色；画像从数据库读取
+  const basePrompt = await resolveBasePrompt(promptId)
   const ragBlock = clearRequested ? '' : await resolveRagBlock(message, useRag)
+  const profileBlock = clearRequested ? '' : await getProfilePrompt(userId)
   const systemPrompt = clearRequested
     ? `${basePrompt}\n系统提示：用户本轮明确要求清除其长期画像，系统已执行清除。请先用一句话确认已清除，再继续回答用户的其他需求。`
-    : `${basePrompt}${getProfilePrompt(userId)}${CAPABILITY_HINT}${ragBlock}`
+    : `${basePrompt}${profileBlock}${CAPABILITY_HINT}${ragBlock}`
 
   // 高质量模式：生成两个候选答案并评审，返回更优的那个
   if (judgeEnabled) {
@@ -173,13 +173,13 @@ chatRouter.post('/easyChat', async (req, res) => {
 })
 
 // ── Prompt 管理 ────────────────────────────────────────────────
-chatRouter.get('/prompts', (req, res) => {
-  res.json({ prompts: listPrompts() })
+chatRouter.get('/prompts', async (req, res) => {
+  res.json({ prompts: await listPrompts() })
 })
 
-chatRouter.post('/prompts', (req, res) => {
+chatRouter.post('/prompts', async (req, res) => {
   const body = req.body ?? {}
-  const result = createPrompt({
+  const result = await createPrompt({
     name: body.name,
     description: body.description,
     content: body.content,
@@ -192,8 +192,8 @@ chatRouter.post('/prompts', (req, res) => {
   res.status(201).json({ prompt: result.prompt })
 })
 
-chatRouter.delete('/prompts/:id', (req, res) => {
-  const result = deletePrompt(req.params.id)
+chatRouter.delete('/prompts/:id', async (req, res) => {
+  const result = await deletePrompt(req.params.id)
   if (!result.ok) {
     throw createHttpError(
       result.code === 'PROMPT_NOT_FOUND' ? 404 : 403,
@@ -205,13 +205,14 @@ chatRouter.delete('/prompts/:id', (req, res) => {
 })
 
 // ── 画像查询 / 清除（调试 / 前端设置页使用） ───────────────────
-chatRouter.get('/profile/:userId', (req, res) => {
-  res.json({ profile: getProfile(req.params.userId) })
+chatRouter.get('/profile/:userId', async (req, res) => {
+  const profile = await getProfile(req.params.userId)
+  res.json({ profile })
 })
 
 // 显式清除接口：对话内也可以用自然语言触发（isClearProfileIntent）
-chatRouter.delete('/profile/:userId', (req, res) => {
-  const deleted = deleteProfile(req.params.userId)
+chatRouter.delete('/profile/:userId', async (req, res) => {
+  const deleted = await deleteProfile(req.params.userId)
   res.json({ deleted })
 })
 
@@ -282,20 +283,24 @@ chatRouter.post('/stream', async (req, res) => {
       // 1. 用户在对话中要求清除画像：同步删除画像 + 当前会话历史
       const clearRequested = isClearProfileIntent(message)
       if (clearRequested) {
-        deleteProfile(userId)
-        sessions.delete(sessionId)
+        await deleteProfile(userId)
+        await clearHistory(sessionId)
         logger.info('profile cleared by user intent', { userId, sessionId })
       }
 
+      await ensureSession(sessionId, userId, role)
+
       // 2. 组装 system prompt：promptId 优先，其次角色预设；再拼画像与知识库资料
-      const basePrompt = resolveBasePrompt(promptId, role)
+      const basePrompt = await resolveBasePrompt(promptId, role)
       const ragBlock = clearRequested ? '' : await resolveRagBlock(message, useRag)
+      const profileBlock = clearRequested ? '' : await getProfilePrompt(userId)
+
       const systemPrompt = clearRequested
         ? `${basePrompt}\n系统提示：用户本轮明确要求清除其长期画像，系统已执行清除。请先用一句话确认已清除，再继续回答用户的其他需求。`
-        : `${basePrompt}${getProfilePrompt(userId)}${CAPABILITY_HINT}${ragBlock}`
+        : `${basePrompt}${profileBlock}${CAPABILITY_HINT}${ragBlock}`
 
       // 3. 取当前会话历史，并按 token 预算裁剪
-      const history = getHistory(sessionId)
+      const history = await getHistory(sessionId, MAX_HISTORY_MESSAGES)
       const contextMessages = trimHistory(history, MAX_HISTORY_TOKENS)
 
       // 高质量模式：先生成两个候选答案并评审，再把最终答案一次性推送
@@ -311,8 +316,10 @@ chatRouter.post('/stream', async (req, res) => {
         if (!clientGone) {
           send('token', { token: judged.content })
 
-          history.push(new HumanMessage(message), new AIMessage(judged.content))
-          while (history.length > MAX_HISTORY_MESSAGES) history.splice(0, 2)
+          await appendMessages(sessionId, [
+            new HumanMessage(message),
+            new AIMessage(judged.content),
+          ])
 
           send('done', {
             sessionId,
@@ -368,8 +375,10 @@ chatRouter.post('/stream', async (req, res) => {
 
       // 4. 完整生成后才写入历史，被中断的半截回复不污染上下文
       if (!clientGone) {
-        history.push(new HumanMessage(message), new AIMessage(fullReply))
-        while (history.length > MAX_HISTORY_MESSAGES) history.splice(0, 2)
+        await appendMessages(sessionId, [
+          new HumanMessage(message),
+          new AIMessage(fullReply),
+        ])
 
         send('done', {
           sessionId,

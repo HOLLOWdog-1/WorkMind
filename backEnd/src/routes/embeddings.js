@@ -75,13 +75,13 @@ embeddingsRouter.post('/documents', async (req, res) => {
 })
 
 // ── 文档列表 ───────────────────────────────────────────────────
-embeddingsRouter.get('/documents', (req, res) => {
-  res.json({ documents: listDocuments(), stats: cacheStats() })
+embeddingsRouter.get('/documents', async (req, res) => {
+  res.json({ documents: await listDocuments(), stats: await cacheStats() })
 })
 
 // ── 文档详情（含切片原文） ─────────────────────────────────────
-embeddingsRouter.get('/documents/:id', (req, res) => {
-  const document = getDocument(req.params.id)
+embeddingsRouter.get('/documents/:id', async (req, res) => {
+  const document = await getDocument(req.params.id)
   if (!document) {
     throw createHttpError(404, 'DOCUMENT_NOT_FOUND', '文档不存在')
   }
@@ -89,8 +89,8 @@ embeddingsRouter.get('/documents/:id', (req, res) => {
 })
 
 // ── 删除文档 ───────────────────────────────────────────────────
-embeddingsRouter.delete('/documents/:id', (req, res) => {
-  const deleted = deleteDocument(req.params.id)
+embeddingsRouter.delete('/documents/:id', async (req, res) => {
+  const deleted = await deleteDocument(req.params.id)
   if (!deleted) {
     throw createHttpError(404, 'DOCUMENT_NOT_FOUND', '文档不存在')
   }
@@ -231,11 +231,11 @@ embeddingsRouter.post('/upload', uploadSingle, async (req, res) => {
 })
 
 // ── 缓存概况 / 清空 ────────────────────────────────────────────
-embeddingsRouter.get('/stats', (req, res) => {
-  res.json({ stats: cacheStats() })
+embeddingsRouter.get('/stats', async (req, res) => {
+  res.json({ stats: await cacheStats() })
 })
 
-embeddingsRouter.delete('/cache', (req, res) => {
-  clearCache()
+embeddingsRouter.delete('/cache', async (req, res) => {
+  await clearCache()
   res.json({ cleared: true })
 })

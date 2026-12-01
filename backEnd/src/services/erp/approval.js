@@ -6,6 +6,10 @@ import { z } from 'zod'
 import { createChatModel } from '../model.js'
 import { HumanMessage, AIMessage, SystemMessage } from '@langchain/core/messages'
 import { logger } from '../../utils/logger.js'
+import {
+  saveApprovalTask,
+  getApprovalTask as repoGetApprovalTask,
+} from '../../repositories/approvalRepo.js'
 
 const model = createChatModel({ temperature: 0.3 })
 
@@ -103,8 +107,14 @@ const DecisionSchema = z.object({
 
 const decisionChain = model.withStructuredOutput(DecisionSchema, { name: 'approval_decision' })
 
-// 审批任务存在内存里，供前端 5s 轮询；重启即丢失
-const approvalTasks = new Map()
+// 每步变更后落库；持久化失败不影响审批流程，只记日志
+async function persist(task) {
+  try {
+    await saveApprovalTask(task.id, task)
+  } catch (error) {
+    logger.warn('approval persist failed', { id: task.id, error: error?.message })
+  }
+}
 
 /**
  * 按申请内容规划审批链
@@ -154,6 +164,7 @@ async function runApprovalTask(task) {
       task.currentStep = index
       node.status = 'reviewing'
       task.updatedAt = Date.now()
+      await persist(task)
 
       const context = previous.length
         ? `\n前序审批意见：\n${previous.map((item) => `${item.name}：${item.comment}`).join('\n')}`
@@ -170,6 +181,7 @@ async function runApprovalTask(task) {
       node.comment = decision.comment || (decision.approved ? '同意' : '不同意')
       node.decidedAt = Date.now()
       previous.push({ name: node.name, comment: node.comment })
+      await persist(task)
 
       if (!decision.approved) {
         task.nodes.slice(index + 1).forEach((rest) => {
@@ -200,6 +212,7 @@ async function runApprovalTask(task) {
     task.result = 'rejected'
   } finally {
     task.updatedAt = Date.now()
+    await persist(task)
   }
 }
 
@@ -208,7 +221,7 @@ async function runApprovalTask(task) {
  * @param {'expense'|'leave'} formType
  * @param {Object} formData 结构化申请内容
  */
-export function startApproval(formType, formData) {
+export async function startApproval(formType, formData) {
   const task = {
     id: randomUUID(),
     formType,
@@ -221,12 +234,12 @@ export function startApproval(formType, formData) {
     updatedAt: Date.now(),
   }
 
-  approvalTasks.set(task.id, task)
+  await saveApprovalTask(task.id, task)
   runApprovalTask(task) // 后台执行，不阻塞接口返回
   return task
 }
 
 /** 查询审批任务（含全部节点和审批内容），供前端轮询 */
 export function getApprovalTask(id) {
-  return approvalTasks.get(id) || null
+  return repoGetApprovalTask(id)
 }

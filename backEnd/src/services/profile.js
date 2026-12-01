@@ -1,11 +1,13 @@
-// 用户画像：按 userId 存在进程内存 Map 中，跨会话共享
-// 收集是 fire-and-forget 的：只读写内存 + 单独调用一次模型，不参与对话主流程
+// 用户画像：按 userId 存在数据库 profiles 表中，跨会话共享
+// 收集是 fire-and-forget 的：只读写数据库 + 单独调用一次模型，不参与对话主流程
 import { HumanMessage, SystemMessage } from '@langchain/core/messages'
 import { chatModel } from './model.js'
 import { logger } from '../utils/logger.js'
-
-// Map<userId, { userId, summary, interests, preferences, facts, updatedAt }>
-const profiles = new Map()
+import {
+  getProfile as repoGetProfile,
+  upsertProfile,
+  deleteProfile as repoDeleteProfile,
+} from '../repositories/profileRepo.js'
 
 // 正在抽取画像的用户，避免同一用户短时间内堆积多次抽取请求
 const pending = new Set()
@@ -30,17 +32,17 @@ function emptyProfile(userId) {
   }
 }
 
-/** 同步读取画像，供对话前拼 system prompt 使用 */
+/** 读取画像，供对话前拼 system prompt 和调试接口使用 */
 export function getProfile(userId) {
-  return profiles.get(userId) ?? null
+  return repoGetProfile(userId)
 }
 
 /** 删除用户画像，返回是否真的删除过 */
-export function deleteProfile(userId) {
+export async function deleteProfile(userId) {
   // 同时清掉节流记录，否则删除后 30s 内无法重新收集
   lastCollected.delete(userId)
   pending.delete(userId)
-  return profiles.delete(userId)
+  return repoDeleteProfile(userId)
 }
 
 // 意图识别只做保守的规则匹配，宁可漏判也不能误删
@@ -75,15 +77,15 @@ export function isClearProfileIntent(message) {
  * 生成要拼进 system prompt 的画像片段
  * 没有画像时返回空字符串，调用方直接拼接即可
  */
-export function getProfilePrompt(userId) {
-  const profile = profiles.get(userId)
+export async function getProfilePrompt(userId) {
+  const profile = await repoGetProfile(userId)
   if (!profile) return ''
 
   const lines = []
   if (profile.summary) lines.push(`用户概述：${profile.summary}`)
-  if (profile.interests.length) lines.push(`关注领域：${profile.interests.join('、')}`)
-  if (profile.preferences.length) lines.push(`回答偏好：${profile.preferences.join('、')}`)
-  if (profile.facts.length) lines.push(`已知事实：${profile.facts.join('；')}`)
+  if (profile.interests?.length) lines.push(`关注领域：${profile.interests.join('、')}`)
+  if (profile.preferences?.length) lines.push(`回答偏好：${profile.preferences.join('、')}`)
+  if (profile.facts?.length) lines.push(`已知事实：${profile.facts.join('；')}`)
   if (lines.length === 0) return ''
 
   return [
@@ -228,7 +230,7 @@ ${JSON.stringify({
 }
 
 async function extractAndMerge(userId, userMessage, assistantReply) {
-  const current = profiles.get(userId) ?? emptyProfile(userId)
+  const current = (await repoGetProfile(userId)) ?? emptyProfile(userId)
 
   const result = await chatModel.invoke([
     new SystemMessage(EXTRACT_SYSTEM),
@@ -263,7 +265,7 @@ async function extractAndMerge(userId, userMessage, assistantReply) {
     return
   }
 
-  profiles.set(userId, merged)
+  await upsertProfile(userId, merged)
   logger.info('profile updated', {
     userId,
     interests: merged.interests.length,

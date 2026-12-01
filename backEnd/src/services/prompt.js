@@ -1,6 +1,12 @@
-// Prompt 管理：按 id 存在进程内存 Map 中，内置 3 个默认 prompt，支持新建 / 删除
-// 与 profile 一样是进程内存存储，重启后恢复为内置默认集合
+// Prompt 管理：存在数据库 prompt_templates 表；内置 3 个默认 prompt，支持新建 / 删除
 import { randomUUID } from 'node:crypto'
+import {
+  listPrompts as repoListPrompts,
+  getPrompt as repoGetPrompt,
+  insertPrompt,
+  seedBuiltinPrompts,
+  deletePrompt as repoDeletePrompt,
+} from '../repositories/promptRepo.js'
 
 const MAX_NAME_LENGTH = 40
 const MAX_DESCRIPTION_LENGTH = 120
@@ -42,41 +48,40 @@ const BUILTIN_PROMPTS = [
   },
 ]
 
-// Map<id, { id, name, description, content, builtin, createdAt }>
-const prompts = new Map()
-
-function seedBuiltinPrompts() {
-  const createdAt = new Date().toISOString()
-  for (const preset of BUILTIN_PROMPTS) {
-    prompts.set(preset.id, { ...preset, builtin: true, createdAt })
+// 首次访问时写入内置模板；失败则下次重试
+let seedPromise = null
+function ensureSeeded() {
+  if (!seedPromise) {
+    seedPromise = seedBuiltinPrompts(BUILTIN_PROMPTS).catch((error) => {
+      seedPromise = null
+      throw error
+    })
   }
+  return seedPromise
 }
-
-seedBuiltinPrompts()
 
 function normalizeText(value) {
   return typeof value === 'string' ? value.trim() : ''
 }
 
 /** 列出全部 prompt（内置在前，自定义按创建时间倒序） */
-export function listPrompts() {
-  return [...prompts.values()].sort((a, b) => {
-    if (a.builtin !== b.builtin) return a.builtin ? -1 : 1
-    return String(b.createdAt).localeCompare(String(a.createdAt))
-  })
+export async function listPrompts() {
+  await ensureSeeded()
+  return repoListPrompts()
 }
 
 /** 按 id 读取，不存在返回 null */
-export function getPrompt(id) {
+export async function getPrompt(id) {
   if (typeof id !== 'string' || !id) return null
-  return prompts.get(id) ?? null
+  await ensureSeeded()
+  return repoGetPrompt(id)
 }
 
 /**
  * 新建 prompt
- * @returns {{ ok: true, prompt: Object } | { ok: false, code: string, message: string }}
+ * @returns {Promise<{ ok: true, prompt: Object } | { ok: false, code: string, message: string }>}
  */
-export function createPrompt({ name, content, description = '' } = {}) {
+export async function createPrompt({ name, content, description = '' } = {}) {
   const safeName = normalizeText(name)
   const safeContent = normalizeText(content)
   const safeDescription = normalizeText(description)
@@ -97,25 +102,23 @@ export function createPrompt({ name, content, description = '' } = {}) {
     return { ok: false, code: 'PROMPT_DESCRIPTION_TOO_LONG', message: `prompt 描述最多 ${MAX_DESCRIPTION_LENGTH} 字` }
   }
 
-  const prompt = {
+  const prompt = await insertPrompt({
     id: `prompt-${randomUUID()}`,
     name: safeName,
     description: safeDescription,
     content: safeContent,
     builtin: false,
-    createdAt: new Date().toISOString(),
-  }
+  })
 
-  prompts.set(prompt.id, prompt)
   return { ok: true, prompt }
 }
 
 /**
  * 删除 prompt
- * @returns {{ ok: true } | { ok: false, code: string, message: string }}
+ * @returns {Promise<{ ok: true } | { ok: false, code: string, message: string }>}
  */
-export function deletePrompt(id) {
-  const prompt = getPrompt(id)
+export async function deletePrompt(id) {
+  const prompt = await getPrompt(id)
   if (!prompt) {
     return { ok: false, code: 'PROMPT_NOT_FOUND', message: 'prompt 不存在' }
   }
@@ -123,7 +126,7 @@ export function deletePrompt(id) {
     return { ok: false, code: 'BUILTIN_PROMPT_PROTECTED', message: '内置 prompt 不允许删除' }
   }
 
-  prompts.delete(id)
+  await repoDeletePrompt(id)
   return { ok: true }
 }
 
