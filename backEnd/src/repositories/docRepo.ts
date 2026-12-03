@@ -19,15 +19,6 @@ export interface StoredChunk {
   embedding: number[]
 }
 
-export interface VectorChunk {
-  docId: string
-  title: string
-  source: string
-  category: string
-  index: number
-  text: string
-  embedding: number[]
-}
 
 interface DocRow {
   id: string
@@ -53,15 +44,6 @@ function toMeta(r: DocRow): DocMeta {
   }
 }
 
-/** 把 pgvector 返回的 '[0.1,0.2]' 解析成数组 */
-function parseVector(value: string | null): number[] {
-  if (!value) return []
-  return value
-    .replace(/^\[|\]$/g, '')
-    .split(',')
-    .filter(Boolean)
-    .map(Number)
-}
 
 /** 写入文档元信息 + 全部分片，已存在则覆盖（保留 created_at） */
 export async function saveDocument(
@@ -141,33 +123,70 @@ export async function getDocument(
   }
 }
 
-/** 检索用：取出全部带向量的切片 */
-export async function loadVectorChunks(): Promise<VectorChunk[]> {
+export interface VectorHit {
+  docId: string
+  title: string
+  category: string
+  index: number
+  content: string
+  /** 余弦相似度（1 - 余弦距离），越大越相似 */
+  score: number
+}
+
+/**
+ * pgvector 检索：按余弦距离取最相似的切片
+ *
+ * `<=>` 是 pgvector 的余弦距离运算符（0 最相似，2 最不相似），
+ * ORDER BY 后配合 HNSW 索引 idx_chunks_embedding 使用。
+ * 相似度 = 1 - 距离，方便和 BM25 的分数一起展示。
+ */
+export async function searchChunksByVector(
+  queryVector: number[],
+  { category, limit = 20 }: { category?: string; limit?: number } = {}
+): Promise<VectorHit[]> {
+  // pgvector 接收 '[0.1,0.2,...]' 这样的字符串，再由 ::vector 转成向量类型
+  const vec = `[${queryVector.join(',')}]`
+
+  // 分类是可选条件，存在时才拼进 WHERE，避免 $3 为空时类型推断麻烦
+  const categoryFilter = category ? 'AND d.category = $3' : ''
+  const params: unknown[] = [vec, limit]
+  if (category) params.push(category)
+
   const { rows } = await query<{
     doc_id: string
     title: string
-    source: string
     category: string
     chunk_index: number
     content: string
-    embedding: string | null
+    score: number
   }>(
-    `SELECT c.doc_id, d.title, d.source, d.category, c.chunk_index, c.content, c.embedding::text AS embedding
+    // 注意：索引 idx_chunks_embedding 建在表达式 (embedding::vector(1024)) 上，
+    // 这里必须写成完全一样的表达式，PostgreSQL 才会走 HNSW 索引；
+    // 维度 1024 来自 config.rag.embedDim，改 embedding 模型时要和迁移文件一起改。
+    `SELECT c.doc_id,
+            d.title,
+            d.category,
+            c.chunk_index,
+            c.content,
+            1 - ((c.embedding::vector(1024)) <=> $1::vector) AS score
      FROM document_chunks c
      JOIN documents d ON d.id = c.doc_id
-     WHERE c.embedding IS NOT NULL`
+     WHERE c.embedding IS NOT NULL ${categoryFilter}
+     ORDER BY (c.embedding::vector(1024)) <=> $1::vector
+     LIMIT $2`,
+    params
   )
 
   return rows.map((r) => ({
     docId: r.doc_id,
     title: r.title,
-    source: r.source,
     category: r.category,
     index: r.chunk_index,
-    text: r.content,
-    embedding: parseVector(r.embedding),
+    content: r.content,
+    score: Number(r.score),
   }))
 }
+
 
 export async function deleteDocument(docId: string): Promise<boolean> {
   const res = await query(`DELETE FROM documents WHERE id = $1`, [docId])

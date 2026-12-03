@@ -3,7 +3,6 @@ import { embeddings } from './model.js'
 import { logger } from '../utils/logger.js'
 import { hybridRetrieve } from './rag/retrieval.js'
 import { invalidateBm25Index } from './rag/bm25.js'
-import { invalidateVectorStore } from './rag/ingest.js'
 import {
   saveDocument,
   listDocuments as repoListDocuments,
@@ -13,50 +12,75 @@ import {
   documentStats,
 } from '../repositories/docRepo.js'
 const DEFAULT_CHUNK_SIZE = 500     // 每个切片的目标字符数
-const DEFAULT_OVERLAP = 80         // 相邻切片重叠字符数，避免语义被切断
-const MAX_CHUNKS_PER_DOC = 200     // 单文档切片上限，防止超大文件撑爆内存
-const MIN_CHUNK_SIZE = 50
+const DEFAULT_OVERLAP = 80         // 相邻切片重叠字符数：保证被切断的句子在下一块还能看到上半句
+const MAX_CHUNKS_PER_DOC = 200     // 单文档切片上限，防止超大文件产生过多 embedding 请求/内存占用
+const MIN_CHUNK_SIZE = 50          // 切片下限，太小会切出无意义的碎片
 
-// 切片时优先在这些字符处断开，尽量不破坏句子
+// 断句优先级：换行 > 中文句末标点 > 英文句末标点 > 分号
+// 切片尽量在这些字符之后断开，保证句子完整
 const BREAK_CHARS = ['\n', '。', '！', '？', '；', '.', '!', '?', ';']
 
 /**
- * 把长文本切成带重叠的片段
- * @param {string} text
+ * 把长文本切成带重叠的片段（线上入库实际使用的切片函数）
+ *
+ * 算法：一遍扫描，每一步先按 chunkSize 圈定一个窗口，
+ *      再在窗口尾部 40% 的区域里"往回找"最近的断句点，
+ *      找到就把切口挪到标点后面；找不到就只能硬切。
+ *      下一块从切口回退 overlap 个字符开始，形成上下文重叠。
+ *
+ * 举例（size=100, overlap=20）：
+ *   第 1 块  [0, 100)，假设断句点在第 85 字 → 实际切 [0, 86)
+ *   第 2 块  从 86-20=66 开始 → [66, ...)，和第 1 块重叠 20 字
+ *
+ * @param {string} text 原始全文
  * @param {{ chunkSize?: number, overlap?: number }} [options]
- * @returns {string[]}
+ * @returns {string[]} 切片数组，按原文顺序排列
  */
 export function chunkText(text, { chunkSize = DEFAULT_CHUNK_SIZE, overlap = DEFAULT_OVERLAP } = {}) {
+  // 统一换行符并去掉首尾空白，避免 \r\n 影响长度计算
   const source = String(text ?? '').replace(/\r\n/g, '\n').trim()
   if (!source) return []
 
+  // 入参可能来自 HTTP 字符串，先用 Number 转数值；非法值回退默认值
   const size = Math.max(MIN_CHUNK_SIZE, Number(chunkSize) || DEFAULT_CHUNK_SIZE)
-  // 重叠不能超过切片的一半，否则会原地打转
+
+  // 重叠不能超过切片的一半，否则每步前进距离过小，会切出大量重复块
   const over = Math.max(0, Math.min(Number(overlap) || 0, Math.floor(size / 2)))
 
   const chunks = []
+  // start 是当前切片的起点，每轮结束后向后移动
   let start = 0
 
   while (start < source.length && chunks.length < MAX_CHUNKS_PER_DOC) {
+    // 先假设切到 start + size；如果已到文末，end 就是文本长度
     let end = Math.min(start + size, source.length)
 
-    // 在切片后 40% 的范围内找最后一个断句点
+    // 只有窗口没到文末时才调整断句点：在窗口最后 40% 的范围内找断句符
+    // （前 60% 不找，避免把块切得过短）
     if (end < source.length) {
       const tailStart = start + Math.floor(size * 0.6)
       const tail = source.slice(tailStart, end)
       let breakAt = -1
+
+      // 找"最靠后"的断句符；lastIndexOf 返回相对 tail 的下标
       for (const char of BREAK_CHARS) {
         const index = tail.lastIndexOf(char)
         if (index > breakAt) breakAt = index
       }
+
+      // +1 是为了把标点本身留在当前块里
       if (breakAt >= 0) end = tailStart + breakAt + 1
     }
 
+    // 取出切片并去掉首尾空白；空切片（比如连续换行）直接跳过
     const chunk = source.slice(start, end).trim()
     if (chunk) chunks.push(chunk)
+
+    // 已覆盖到文末，结束
     if (end >= source.length) break
 
-    // 回退 overlap 个字符，形成上下文重叠
+    // 下一块从 end - over 开始，形成重叠；
+    // start + 1 是保险：即使没找到断句点，也保证至少前进一个字符，防止死循环
     start = Math.max(end - over, start + 1)
   }
 
@@ -133,9 +157,8 @@ export async function addDocument({
     }))
   )
 
-  // 文档变更后让检索索引失效，下次查询从数据库重新装载
+  // 向量由 pgvector 实时查询，无需失效；BM25 是进程内索引，需要重建
   invalidateBm25Index()
-  invalidateVectorStore()
 
   logger.info('rag document saved', {
     docId,
@@ -214,7 +237,6 @@ export async function deleteDocument(id) {
   const deleted = await repoDeleteDocument(id)
   if (deleted) {
     invalidateBm25Index()
-    invalidateVectorStore()
   }
   return deleted
 }
@@ -223,7 +245,6 @@ export async function deleteDocument(id) {
 export async function clearCache() {
   await clearDocuments()
   invalidateBm25Index()
-  invalidateVectorStore()
 }
 
 /** 概况：文档数、切片数、向量维度 */

@@ -11,7 +11,8 @@
     "test:watch": "vitest",
     "test:e2e": "playwright test",
     "db:migrate": "tsx src/db/migrate.ts",
-    "compare:chunk": "tsx src/scripts/compare-chunk.ts"
+    "compare:chunk": "tsx src/scripts/compare-chunk.ts",
+    "rag:eval": "tsx src/scripts/eval-rag.ts"
   },
   "author": "",
   "license": "ISC",
