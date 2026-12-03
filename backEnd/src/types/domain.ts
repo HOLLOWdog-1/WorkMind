@@ -53,6 +53,8 @@ export interface RetrievedDoc {
   score: number
   title: string
   docId: string
+  /** 该切片在文档内的序号（从 0 开始） */
+  index: number
   category: string
   preview: string
   /** 来自哪一路召回：vector / bm25 / hybrid / rerank */

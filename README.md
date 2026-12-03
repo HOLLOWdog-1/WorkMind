@@ -138,7 +138,7 @@ const { data } = await easyChat({ message: '你好' })   // data.content
 
 ## 6. 已知现状 / 待办线索
 
-- RAG 相关依赖已装（chromadb、pdf-parse、multer、langchain textsplitters），但**代码未接入**；`CACHE_TTL`/`CHROMA_URL` 配置已备好。
+- RAG 已接入：`/embeddings/*` 提供切片/向量化/入库/混合检索（向量 + BM25 → RRF → 可选大模型重排，`services/rag/`）；`HYBRID_SEARCH_ENABLED`、`RERANK_ENABLED` 默认开启。
 - `services/cache.js` 已实现并挂在 `/health` 统计里，但 `routes/chat.js` **尚未使用缓存**。
 - 对话是非流式的（`streaming: false`）；前端用 pending 气泡模拟「正在思考」。
 - 智能体、ERP 审批、工作流三个页面已实现；知识库 / 提示词 / 监控 仍为占位。

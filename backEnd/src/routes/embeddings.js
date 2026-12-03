@@ -46,7 +46,7 @@ function uploadSingle(req, res, next) {
 
 // ── 文档入库 ───────────────────────────────────────────────────
 // POST /embeddings/documents
-// { id?, title?, source?, text, chunkSize?, overlap? }
+// { id?, title?, source?, category?, text, chunkSize?, overlap? }
 embeddingsRouter.post('/documents', async (req, res) => {
   const body = req.body ?? {}
   const text = read(body, req.query, 'text')
@@ -62,6 +62,7 @@ embeddingsRouter.post('/documents', async (req, res) => {
     id: read(body, req.query, 'id'),
     title: read(body, req.query, 'title'),
     source: read(body, req.query, 'source'),
+    category: read(body, req.query, 'category'),
     text,
     chunkSize: read(body, req.query, 'chunkSize'),
     overlap: read(body, req.query, 'overlap'),
@@ -98,7 +99,7 @@ embeddingsRouter.delete('/documents/:id', async (req, res) => {
 })
 
 // ── 检索 ───────────────────────────────────────────────────────
-// POST /embeddings/search { query, topK?, minScore? }
+// POST /embeddings/search { query, topK?, category? }
 embeddingsRouter.post('/search', async (req, res) => {
   const body = req.body ?? {}
   const query = read(body, req.query, 'query')
@@ -109,7 +110,7 @@ embeddingsRouter.post('/search', async (req, res) => {
 
   const results = await search(query, {
     topK: Number(read(body, req.query, 'topK')) || undefined,
-    minScore: Number(read(body, req.query, 'minScore')) || undefined,
+    category: read(body, req.query, 'category'),
   })
 
   res.json({ query, results })
@@ -126,6 +127,7 @@ embeddingsRouter.post('/context', async (req, res) => {
 
   const context = await buildRagContext(query, {
     topK: Number(read(body, req.query, 'topK')) || undefined,
+    category: read(body, req.query, 'category'),
   })
 
   res.json({ query, context })
@@ -176,6 +178,7 @@ embeddingsRouter.post(
       id: body.id ?? query.id,
       title: body.title ?? query.title,
       source: body.source ?? query.source ?? 'text',
+      category: body.category ?? query.category,
       chunkSize: body.chunkSize ?? query.chunkSize,
       overlap: body.overlap ?? query.overlap,
     })
@@ -216,6 +219,7 @@ embeddingsRouter.post('/upload', uploadSingle, async (req, res) => {
     id: req.body?.id || originalName,
     title: req.body?.title || originalName,
     source: req.body?.source || originalName,
+    category: req.body?.category,
     chunkSize: req.body?.chunkSize,
     overlap: req.body?.overlap,
   })

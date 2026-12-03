@@ -23,6 +23,7 @@ export interface VectorChunk {
   docId: string
   title: string
   source: string
+  category: string
   index: number
   text: string
   embedding: number[]
@@ -68,6 +69,7 @@ export async function saveDocument(
     id: string
     title: string
     source: string
+    category: string
     chunkSize: number
     chars: number
   },
@@ -76,17 +78,18 @@ export async function saveDocument(
   return withTransaction(async (client) => {
     const { rows } = await client.query<DocRow>(
       `INSERT INTO documents
-         (id, title, file_name, source, chunk_size, chunks, chars, preview, uploaded_at, updated_at)
-       VALUES ($1, $2, $2, $3, $4, $5, $6, '', now(), now())
+         (id, title, file_name, category, source, chunk_size, chunks, chars, preview, uploaded_at, updated_at)
+       VALUES ($1, $2, $2, $3, $4, $5, $6, $7, '', now(), now())
        ON CONFLICT (id) DO UPDATE SET
          title      = EXCLUDED.title,
+         category   = EXCLUDED.category,
          source     = EXCLUDED.source,
          chunk_size = EXCLUDED.chunk_size,
          chunks     = EXCLUDED.chunks,
          chars      = EXCLUDED.chars,
          updated_at = now()
        RETURNING id, title, source, chunk_size, chunks, chars, uploaded_at, updated_at`,
-      [doc.id, doc.title, doc.source, doc.chunkSize, chunks.length, doc.chars]
+      [doc.id, doc.title, doc.category, doc.source, doc.chunkSize, chunks.length, doc.chars]
     )
 
     await client.query(`DELETE FROM document_chunks WHERE doc_id = $1`, [doc.id])
@@ -144,11 +147,12 @@ export async function loadVectorChunks(): Promise<VectorChunk[]> {
     doc_id: string
     title: string
     source: string
+    category: string
     chunk_index: number
     content: string
     embedding: string | null
   }>(
-    `SELECT c.doc_id, d.title, d.source, c.chunk_index, c.content, c.embedding::text AS embedding
+    `SELECT c.doc_id, d.title, d.source, d.category, c.chunk_index, c.content, c.embedding::text AS embedding
      FROM document_chunks c
      JOIN documents d ON d.id = c.doc_id
      WHERE c.embedding IS NOT NULL`
@@ -158,6 +162,7 @@ export async function loadVectorChunks(): Promise<VectorChunk[]> {
     docId: r.doc_id,
     title: r.title,
     source: r.source,
+    category: r.category,
     index: r.chunk_index,
     text: r.content,
     embedding: parseVector(r.embedding),

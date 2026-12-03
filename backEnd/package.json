@@ -33,6 +33,7 @@
     "jsonwebtoken": "9.0.3",
     "langchain": "^0.3.0",
     "multer": "^1.4.5-lts.1",
+    "okapibm25": "2.2.0",
     "pdf-parse": "^2.4.5",
     "pg": "8.23.1",
     "zod": "^3.23.8"

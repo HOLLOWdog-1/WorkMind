@@ -1,12 +1,14 @@
-// 极简 RAG 功能组：文本切片 → embeddings 向量化 → Postgres 落库 → 余弦相似度检索
+// 极简 RAG 功能组：文本切片 → embeddings 向量化 → Postgres 落库 → 混合检索（向量 + BM25 + 可选重排）
 import { embeddings } from './model.js'
 import { logger } from '../utils/logger.js'
+import { hybridRetrieve } from './rag/retrieval.js'
+import { invalidateBm25Index } from './rag/bm25.js'
+import { invalidateVectorStore } from './rag/ingest.js'
 import {
   saveDocument,
   listDocuments as repoListDocuments,
   getDocument as repoGetDocument,
   deleteDocument as repoDeleteDocument,
-  loadVectorChunks,
   clearDocuments,
   documentStats,
 } from '../repositories/docRepo.js'
@@ -77,21 +79,6 @@ async function embed(texts, kind) {
   }
 }
 
-function cosineSimilarity(a, b) {
-  let dot = 0
-  let normA = 0
-  let normB = 0
-  const length = Math.min(a.length, b.length)
-
-  for (let i = 0; i < length; i++) {
-    dot += a[i] * b[i]
-    normA += a[i] * a[i]
-    normB += b[i] * b[i]
-  }
-
-  if (normA === 0 || normB === 0) return 0
-  return dot / Math.sqrt(normA * normB)
-}
 
 function createDocId(text) {
   // 简易内容指纹：同一内容重复导入时会覆盖，而不是无限增长
@@ -104,13 +91,14 @@ function createDocId(text) {
 
 /**
  * 切分 + 向量化，并把结果写入数据库
- * @param {{ id?: string, title?: string, source?: string, text: string, chunkSize?: number, overlap?: number }} input
+ * @param {{ id?: string, title?: string, source?: string, category?: string, text: string, chunkSize?: number, overlap?: number }} input
  * @returns {Promise<{ ok: true, document: Object } | { ok: false, code: string, message: string }>}
  */
 export async function addDocument({
   id,
   title = '',
   source = '',
+  category = '',
   text,
   chunkSize = DEFAULT_CHUNK_SIZE,
   overlap = DEFAULT_OVERLAP,
@@ -134,6 +122,7 @@ export async function addDocument({
       id: docId,
       title: String(title || '').trim() || docId,
       source: String(source || '').trim(),
+      category: String(category || '').trim() || '通用',
       chunkSize: size,
       chars: content.length,
     },
@@ -143,6 +132,10 @@ export async function addDocument({
       embedding: vectors[index] ?? [],
     }))
   )
+
+  // 文档变更后让检索索引失效，下次查询从数据库重新装载
+  invalidateBm25Index()
+  invalidateVectorStore()
 
   logger.info('rag document saved', {
     docId,
@@ -155,7 +148,7 @@ export async function addDocument({
 /**
  * 直接接收纯文本 / Markdown 内容（不做格式转换，原样切片和向量化）
  * @param {string} text
- * @param {{ id?: string, title?: string, source?: string, chunkSize?: number, overlap?: number }} [meta]
+ * @param {{ id?: string, title?: string, source?: string, category?: string, chunkSize?: number, overlap?: number }} [meta]
  * @returns {ReturnType<typeof addDocument>}
  */
 export function addText(text, meta = {}) {
@@ -163,44 +156,38 @@ export function addText(text, meta = {}) {
 }
 
 /**
- * 检索最相关的切片
+ * 混合检索：向量召回 + BM25 召回 → RRF 融合 → 可选大模型重排
  * @param {string} query
- * @param {{ topK?: number, minScore?: number }} [options]
- * @returns {Promise<Array<{ docId: string, title: string, source: string, index: number, text: string, score: number }>>}
+ * @param {{ topK?: number, category?: string }} [options]
+ * @returns {Promise<Array<{ docId: string, title: string, index: number, text: string, score: number, category: string, preview: string }>>}
  */
-export async function search(query, { topK = 5, minScore = 0.2 } = {}) {
+export async function search(query, { topK = 5, category } = {}) {
   const question = String(query ?? '').trim()
   if (!question) return []
 
-  const chunks = await loadVectorChunks()
-  // 没有文档时不必调用 embedding 服务
-  if (chunks.length === 0) return []
-
-  const [queryVector] = await embed(question, 'query')
   const limit = Math.max(1, Math.min(Number(topK) || 5, 20))
-  const threshold = Number(minScore) || 0
+  const docs = await hybridRetrieve(question, {
+    k: limit,
+    category: category ? String(category).trim() : undefined,
+  })
 
-  const results = []
-  for (const chunk of chunks) {
-    const score = cosineSimilarity(queryVector, chunk.embedding)
-    if (score < threshold) continue
-    results.push({
-      docId: chunk.docId,
-      title: chunk.title,
-      source: chunk.source,
-      index: chunk.index,
-      text: chunk.text,
-      score: Number(score.toFixed(4)),
-    })
-  }
-
-  return results.sort((a, b) => b.score - a.score).slice(0, limit)
+  // 前端按 0-1 展示百分比；BM25 原始分数可能大于 1，统一截断
+  return docs.map((doc) => ({
+    docId: doc.docId,
+    title: doc.title,
+    index: doc.index,
+    text: doc.content,
+    score: Math.max(0, Math.min(1, Number(doc.score) || 0)),
+    category: doc.category,
+    preview: doc.preview,
+    source: doc.source,
+  }))
 }
 
 /**
  * 检索并拼成可以直接塞进 system prompt 的上下文
  * @param {string} query
- * @param {{ topK?: number, minScore?: number }} [options]
+ * @param {{ topK?: number, category?: string }} [options]
  * @returns {Promise<string>}
  */
 export async function buildRagContext(query, options) {
@@ -223,13 +210,20 @@ export function getDocument(id) {
 }
 
 /** 删除文档，返回是否删除了 */
-export function deleteDocument(id) {
-  return repoDeleteDocument(id)
+export async function deleteDocument(id) {
+  const deleted = await repoDeleteDocument(id)
+  if (deleted) {
+    invalidateBm25Index()
+    invalidateVectorStore()
+  }
+  return deleted
 }
 
 /** 清空全部文档 */
-export function clearCache() {
-  return clearDocuments()
+export async function clearCache() {
+  await clearDocuments()
+  invalidateBm25Index()
+  invalidateVectorStore()
 }
 
 /** 概况：文档数、切片数、向量维度 */
