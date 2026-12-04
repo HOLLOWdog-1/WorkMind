@@ -1,20 +1,46 @@
 services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: workmind-pg
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: workmind
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?请在根目录 .env 设置 POSTGRES_PASSWORD}
+      POSTGRES_DB: workmind
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./backEnd/db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U workmind -d workmind"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - workmind-net
+
   server:
     build:
       context: ./backEnd
       dockerfile: Dockerfile
     container_name: workmind-server
     restart: unless-stopped
-    ports:
-      - "3000:3000"
+    # 不映射到宿主机：后端只经 nginx 的 /api 反代访问，不对公网暴露 3000
+    expose:
+      - "3000"
     env_file:
       - ./backEnd/.env
     environment:
       - NODE_ENV=production
       - PORT=3000
-      - ALLOWED_ORIGINS=http://localhost:8080,http://localhost:5173
+      - DATABASE_URL=postgres://workmind:${POSTGRES_PASSWORD}@postgres:5432/workmind
+      - ALLOWED_ORIGINS=${PUBLIC_ORIGIN:-http://localhost}
+      - API_KEY=${API_KEY:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
     volumes:
       - ./backEnd/uploads:/app/uploads
+      - ./backEnd/reports:/app/reports
     networks:
       - workmind-net
 
@@ -22,14 +48,20 @@ services:
     build:
       context: ./frontEnd
       dockerfile: Dockerfile
+      args:
+        VITE_API_BASE_URL: /api
+        VITE_API_KEY: ${API_KEY:-}
     container_name: workmind-frontend
     restart: unless-stopped
     ports:
-      - "8080:80"
+      - "80:80"
     depends_on:
       - server
     networks:
       - workmind-net
+
+volumes:
+  pgdata:
 
 networks:
   workmind-net:

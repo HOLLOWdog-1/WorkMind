@@ -288,4 +288,23 @@ function errorMiddleware(err, req, res, next) {
   res.status(status).json(body);
 }
 
-module.exports = { requestLogger, createTraceId, errorMiddleware, classifyError, createHttpError };
+// ── 最简 API Key 鉴权 ─────────────────────────────────────────
+// API_KEY 未配置时不校验（本地开发）；配置后 /health 放行，其余接口要求 X-API-Key
+function apiKeyAuth(req, res, next) {
+  const expected = process.env.API_KEY;
+  if (!expected) return next();
+  if (req.path === '/health' || req.path.startsWith('/health/')) return next();
+  if (req.headers['x-api-key'] !== expected) {
+    return res.status(401).json({
+      error: {
+        code: 'UNAUTHORIZED',
+        message: '缺少或错误的 X-API-Key',
+        status: 401,
+        traceId: req.traceId,
+      },
+    });
+  }
+  next();
+}
+
+module.exports = { requestLogger, createTraceId, apiKeyAuth, errorMiddleware, classifyError, createHttpError };

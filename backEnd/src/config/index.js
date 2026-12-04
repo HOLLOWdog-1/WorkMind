@@ -3,7 +3,8 @@ export const config = {
     port: Number(process.env.PORT) || 3000,
     env: process.env.NODE_ENV || 'development',
     allowedOrigins: process.env.ALLOWED_ORIGINS?.split(',') || ['http://localhost:5173'],
-
+    // 最简访问凭证：配置后所有接口（/health 除外）要求 X-API-Key；留空则不校验
+    apiKey: process.env.API_KEY || '',
   },
   ai: {
     deepseekKey: process.env.OPENAI_API_KEY,

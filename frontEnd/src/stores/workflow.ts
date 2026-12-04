@@ -1,5 +1,5 @@
 // 工作流接口模块：模板列表 / SSE 启动 / 人工审核后恢复
-import request, { BASE_URL } from '@/request'
+import request, { BASE_URL, AUTH_HEADERS } from '@/request'
 import { readSse } from '@/utils/sse'
 
 export interface WorkflowTemplate {
@@ -41,6 +41,7 @@ async function streamWorkflow(
     headers: {
       'Content-Type': 'application/json',
       Accept: 'text/event-stream',
+      ...AUTH_HEADERS,
     },
     body: JSON.stringify(body),
     signal,

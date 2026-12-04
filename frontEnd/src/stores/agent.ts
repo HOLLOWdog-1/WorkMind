@@ -1,5 +1,5 @@
 // Agent 接口模块：工具列表 / 示例任务 / 流式执行
-import request, { BASE_URL } from '@/request'
+import request, { BASE_URL, AUTH_HEADERS } from '@/request'
 import { readSse } from '@/utils/sse'
 
 export interface AgentTool {
@@ -53,6 +53,7 @@ export async function runAgent({
     headers: {
       'Content-Type': 'application/json',
       Accept: 'text/event-stream',
+      ...AUTH_HEADERS,
     },
     body: JSON.stringify({ task }),
     signal,

@@ -1,4 +1,4 @@
-import request, { BASE_URL } from '@/request'
+import request, { BASE_URL, AUTH_HEADERS } from '@/request'
 
 /**
  * 简单对话（一次性返回）
@@ -107,6 +107,7 @@ export async function streamChat({
     headers: {
       'Content-Type': 'application/json',
       Accept: 'text/event-stream',
+      ...AUTH_HEADERS,
     },
     body: JSON.stringify({ message, sessionId, role, userId, promptId, judge, useRag }),
     signal,

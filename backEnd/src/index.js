@@ -7,7 +7,7 @@ import compression from 'compression'
 import cors from 'cors'
 import { config } from './config/index.js'
 
-import { requestLogger, errorMiddleware } from './middleware/index.js'
+import { requestLogger, apiKeyAuth, errorMiddleware } from './middleware/index.js'
 import { logger } from './utils/logger.js'
 import { healthRouter } from './routes/health.js'
 import { chatRouter } from './routes/chat.js'
@@ -27,6 +27,7 @@ app.use(cors({
 }))
 app.use(express.json({ limit: '5mb' }))
 app.use(requestLogger)
+app.use(apiKeyAuth)
 
 // ── 路由注册 ───────────────────────────────────────────────────
 app.use('/health',        healthRouter)
